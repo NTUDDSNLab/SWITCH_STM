@@ -40,7 +40,8 @@ def pick(lscpu_text):
 
 def override(cpu, cpu2, env=None):
     """(cpu, cpu2) with REV_PIN_CPU / REV_PIN_CPU2 from env applied (ValueError if not integers).
-    With only REV_PIN_CPU set, cpu2 stays the rule's choice unless that is the same CPU."""
+    With only REV_PIN_CPU set, cpu2 stays the rule's choice unless that is the same CPU. Without
+    any override the rule's choice passes through, (c, c) included (single-core top group)."""
     env = os.environ if env is None else env
     c = env.get('REV_PIN_CPU', '').strip()
     c2 = env.get('REV_PIN_CPU2', '').strip()
@@ -48,7 +49,7 @@ def override(cpu, cpu2, env=None):
         cpu = int(c)
     if c2:
         cpu2 = int(c2)
-    if cpu2 == cpu and not c2:
+    if c and not c2 and cpu2 == cpu:
         raise ValueError('REV_PIN_CPU equals the partner CPU; set REV_PIN_CPU2 as well')
     return cpu, cpu2
 

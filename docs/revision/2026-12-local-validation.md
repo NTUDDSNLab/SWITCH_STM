@@ -28,9 +28,9 @@ R27).
 | 8.4 | new policies resume all; lafb bound | **PASS** | 10 rows; lafb max_bypass 10 ≤ 14 |
 | 8.5 | E3 L/W/S | **PASS** | 170 rows (n = commits, W = S = 0 without switching, W ≤ L) |
 | 8.6 | E4 sampler | **PASS** | 72 rows (last sample = commits; sampler CPU < 1%) |
-| 8.7 | perturbation ≤ 3% | **FAIL** | 3 of 4 gated PASS at 10 runs; suicide + LAT −4.1% from bayes noise (−0.25% without bayes); hooks profiled: LAT 26–30 ns/commit, TS about 0; no hook changed |
+| 8.7 | perturbation ≤ 3% | **FAIL** | 3 runs (spec protocol): 2 of 4 gated PASS (suicide + LAT 0.9495, laf_CI + TS 1.0374 FAIL); 10 runs: 3 of 4 PASS; suicide + LAT −4.1% from bayes noise (−0.25% without bayes); hooks profiled: LAT 26–30 ns/commit, TS about 0; no hook changed |
 | 8.8 | txbench | **PASS** | 129 rows; `check_txbench.sh` PASS |
-| 8.9 | E5: M1 IQR; M4 ±25% | **FAIL** (M1 PASS, M4 6/10 PASS) | M1 IQR ≤ 2.1%; M4 FAILs: laf_CI R+W=128 (+34%), lafpc_CI R+W=32/128/512 (+149/+319/+56%), explained (cache refill on a coroutine change; self-eviction), not modelled (R27) |
+| 8.9 | E5: M1 IQR; M4 ±25% | **FAIL** (M1 PASS, M4 6/10 PASS) | M1 IQR ≤ 2.1%; M4 FAILs: laf_CI R+W=128 (+34%), lafpc_CI R+W=32/128/512 (+149/+319/+56%). lafpc's gaps match a measured extra cost of resuming a different coroutine (+14…+517 ns per abort; mechanism inferred, probably a cache refill, with no hardware counters). laf's R+W=128 gap is only partly accounted for (≈14–29 of 50–57 ns). Not modelled (R27) |
 | 8.10 | MCATS with/without sampler | **PASS** | 137 rows; `mcats_nots` PASS |
 | 8.11 | `run_epyc.sh --dry-run` | **PASS** | all 10 phases' command lists; estimate ≥ 12.8 h (about 13–14 h) |
 
@@ -276,7 +276,7 @@ Full investigation: `docs/revision/2026-12-m4-investigation.md`.
 CPU 12 with its partner on CPU 14. m3 now covers N ∈ {1, 4, 16, 64, 256, 1024, 4096}, as
 spec §6 E5 lists, so the M4 check no longer extrapolates.
 
-**M4: FAIL at 4 of 10 points after investigation, explained but not modelled** (ruling R27: no
+**M4: FAIL at 4 of 10 points after investigation, partly explained and not modelled** (ruling R27: no
 term added, tolerance unchanged).
 
 | label | R+W = 2 | 8 | 32 | 128 | 512 |
@@ -296,14 +296,24 @@ bound (all-DRAM) is 720–11 021 ns.
      makes Δ negative. That is how lafpc came out "faster than suicide".
    - Moving the pin to CPU 12, whose sibling stayed idle, gave clean data. E5 is then within 3%
      of Task 8's.
-2. **The lafpc FAILs come from resuming a *different* coroutine.** This is effect (a): the
-   resumed transaction's working set and the candidate's predicted sets are no longer in L1. An
-   interleaved probe with cmax 1 next to cmax 5 isolates it at +14 / +22 / +135 / +517 / +300 ns
-   per abort. laf does not show it, because at 1 thread laf always resumes coroutine 0 (§4(h);
-   SWDBG: resumes 6 291 456 / 1 / 1 / 1 / 1).
-3. **The laf_CI FAIL at R+W = 128 is self-eviction.** This is effect (b): the pred-set copy and
-   scan push part of a 36 KB footprint out of the 48 KB L1D, and the retried transaction runs
-   about 21 ns slower (in-situ trace).
+2. **The lafpc FAILs match an extra cost of resuming a *different* coroutine** (effect (a)).
+   - Its size is measured: an interleaved probe with cmax 1 next to cmax 5 gives +14 / +22 /
+     +135 / +517 / +300 ns per abort. laf does not show it, because at 1 thread laf always
+     resumes coroutine 0 (§4(h); SWDBG: resumes 6 291 456 / 1 / 1 / 1 / 1).
+   - Its mechanism is **inferred, not measured**. It is probably a cache refill: the resumed
+     transaction's working set and the candidate's predicted sets are no longer in L1. No
+     hardware counters were available. The in-situ trace saw only +92 ns of the difference at
+     R+W = 128 (the probes measured 187–517 ns) and located about 57 ns of it (precheck +38,
+     retried execution +17).
+3. **The laf_CI FAIL at R+W = 128 is only partly accounted for** (item 3(b) of the M4
+   investigation).
+   - The excess over the prediction is 50–57 ns.
+   - The trace attributes at most about 21 ns to a slower retried transaction (laf at cmax 1).
+     laf at cmax 5, which FAILs, shows only 5.8 ns, within the trace's ≈15 ns noise floor.
+   - With the copy (+6 ns) and the switch path (+2 ns), the trace accounts for about 14–29 ns.
+     **The remaining 20–45 ns is unlocated.**
+   - Self-eviction by the pred-set copy and scan (a 36 KB footprint next to a 48 KB L1D) is a
+     hypothesis, not a finding.
 4. **Refuted with measurements:**
    - the bookkeeping of the switcher loop (about 12 ns in situ, equal to m1(rand) + m2);
    - the abort-count basis (exact counts; the `-F0` control differs by ≤ 6 ns);
@@ -450,7 +460,7 @@ parentheses):
   lafpc).
 - R+W = 512: 1.0–2.1× apart from one point. The only loss is **lafpc_CI at S = 2^20 uniform (0.77×)**: large
   transactions with almost no conflicts, where switching to another coroutine costs a cache
-  refill (M4 effect (a)). laf (no real switch) is at 1.0× there.
+  refill (M4 effect (a); the mechanism is inferred). laf (no real switch) is at 1.0× there.
 - lafpc_CI is the best configuration at 15 of 18 points; rnd_CI at 3 (R+W = 32, S = 2^10, θ = 0
   at 4.8×, and R+W = 512 at S = 2^14 and S = 2^20 uniform).
 

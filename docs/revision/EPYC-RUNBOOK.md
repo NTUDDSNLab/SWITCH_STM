@@ -261,15 +261,45 @@ To choose a new default policy from EPYC E1 data, as the local validation did:
 E8 has already run with the committed `NEW_DEFAULT`, so only change it if the EPYC E1 reverses
 the local choice. If it does, rerun E8 with `--default-policy`.
 
-## 9. Published-data checks (old logs)
+## 9. Pre-existing issues affecting published results
 
-These checks concern the logs behind the submitted paper, which are not on the i9.
+These concern the data behind the submitted paper (its logs are not on the i9). They are copied
+from `docs/revision/2026-12-local-validation.md`, so that the EPYC operator and the author have
+them in this runbook.
 
-- `simulation.py -suicide -polka` built polka as CM_SUICIDE. The fix is in Task 13. Check
-  whether the old polka logs carry the warning:
+1. **Polka built after suicide ran as suicide.** In `simulation.py -suicide -polka`, the loose
+   `.replace` toggles left `# # ` on the `CM_MODULAR` line, so polka was built without
+   `CM=CM_MODULAR`, and the binary ran as CM_SUICIDE. It prints `WARNING! CAN'T SET CM POLICY TO
+   DECIDED`. Task 13 fixed the toggles (line-anchored regex) and added a test for the sequence
+   HEAD → suicide → polka. **Action for the author:** grep the logs behind the published polka
+   numbers, `grep -l "CAN'T SET CM POLICY TO DECIDED" <old-log-dir>/polka_*.stm`. They are not on
+   the i9. Any file it lists holds suicide numbers labelled polka.
+2. **`tables/parse_profile.py` swaps low and high for vacation and kmeans.** It maps vacation
+   `-n2` and kmeans `-m40` to `*_high`, but `BENCHMARK_MAP` and STAMP define them as *low*. Any
+   published breakdown or PSCR table built with `parse_profile.py` may have the low and high
+   rows exchanged. The new parser (`tables/parse_revision.py`) maps through `BENCHMARK_MAP`, and a
+   test pins it.
+3. **`tables/generate_csv.py` silently drops crashed runs.** A run without a time line is
+   skipped, so a mean is over the surviving runs, and the only trace is the `Samples` column.
+   The revision parser counts every failed run per configuration (`failures.csv`, R13).
+4. **yada crashed under laf and rnd before the Task 12 fix.** The cause is a latent ordering bug
+   in STAMP yada (`TMgrowRegion`), which SwitchSTM triggers because a parked coroutine holds an
+   encroached element. Before the fix: laf 17/60 runs crashed. Plain TinySTM crashes too when
+   holds are long (1/30 at 128 threads on 32 hardware threads). The published yada means for laf,
+   laf_CI and rnd are therefore over 55–75% of their runs (item 3). The fix
+   (`stamp-master/yada/region.c`) is on for every new experiment and every configuration, so all
+   yada numbers must come from the rerun. `-DYADA_NO_BOUNDARY_FIX` restores the original code
+   (`docs/revision/2026-12-yada-crash.md`).
+5. **The published laf/maf read the wrong `coroutine_t` field (§4(h)).** libstm is built with
+   `-DEPOCH_GC`, but the published STAMP `thread.c` is not, so the inlined `switcher_decide` reads
+   `abort_count` and `unswitchable` from libstm's epoch-GC slot (`gc`). The published laf and maf
+   therefore do not schedule by abort count. laf resumes the live coroutine with the smallest GC
+   slot index, which at 1 thread means coroutine 0 every time, as the local validation's M4 probe
+   confirmed. rnd and seq do not read those fields. This is why E8 reruns the main table with the
+   new default policy (`docs/revision/2026-12-e2-defect-verification.md` §0).
 
-      grep -l "CAN'T SET CM POLICY TO DECIDED" <old-log-dir>/polka_*.stm
-
-  Any file it lists holds suicide numbers labelled polka.
-- The other issues are listed in `docs/revision/2026-12-local-validation.md`, section
-  "Pre-existing issues affecting published results".
+Also from E2, and to be stated as limitations in the paper: §4(e), starvation under laf/maf
+because of a stale `unswitchable` flag; §4(f), a shared `static int decision`, so `seq` is a
+global round robin; and §4(g), with a thread-internal barrier (genome, ssca2) `switcher_run`
+destroys the unfinished coroutines. ssca2 never switches. The new policies 4–6 fix (e) and (f)
+by design. (g) is a documented limitation.

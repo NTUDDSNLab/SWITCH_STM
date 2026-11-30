@@ -15,8 +15,9 @@ not applied on the branch.
 
 ## Read first
 
-1. **Verdict: M4 still FAILs, at 4 of 10 points, after investigation. The cause is explained
-   but not modelled.** On clean data the check PASSes 6 of 10 points: laf_CI at R+W = 2, 8, 32
+1. **Verdict: M4 still FAILs, at 4 of 10 points, after investigation. The lafpc FAILs are
+   traced to one measured extra cost whose mechanism is inferred; laf's FAIL at R+W = 128 is only
+   partly accounted for. Nothing was modelled.** On clean data the check PASSes 6 of 10 points: laf_CI at R+W = 2, 8, 32
    and 512, lafpc_CI at R+W = 2 and 8. It FAILs at laf_CI R+W = 128 (+34%) and at lafpc_CI
    R+W = 32, 128 and 512 (+149%, +319%, +56%). No model term was added (ruling R27), and the
    ±25% tolerance is unchanged.
@@ -35,18 +36,34 @@ not applied on the branch.
    With the pin moved to CPU 12, whose sibling stayed idle, both E5 and E6m4 are clean. The new
    `REV_PIN_CPU` override was used, and the foreign process was sampled every second and never
    reached CPU 13. E5 then reproduces Task 8's values to within 3%.
-3. **What is left is two unmodelled cache effects, each isolated by its own measurement.**
-   - **(a) Resuming a *different* coroutine** costs +14, +22, +135, +517 and +300 ns per abort at
-     R+W = 2, 8, 32, 128 and 512 (lafpc at cmax 5 vs cmax 1, interleaved, clean). The resumed
-     transaction and the candidate's predicted sets are no longer in L1. The M1–M3 microbenchmarks
-     are hot by design, and the cold bound (all-DRAM) is 8–60× larger. At 1 thread only lafpc
-     switches coroutines. laf does not, because of the §4(h) layout bug (SWDBG: every decision
-     resumes coroutine 0). So effect (a) explains the lafpc FAILs, and laf's points measure the
-     same-coroutine path.
-   - **(b) Self-eviction at R+W = 128.** The pred-set copy and scan touch about 8 KB of extra
-     data when the transaction's own footprint is about 36 KB, close to the 48 KB L1D. The
-     retried transaction then runs about 22 ns slower than suicide's retry. This explains
-     laf_CI's +34% at R+W = 128.
+3. **What is left is two unmodelled gaps. Their sizes are measured; their mechanisms are only
+   partly located.**
+   - **(a) Resuming a *different* coroutine costs extra.** The size is measured: +14, +22, +135,
+     +517 and +300 ns per abort at R+W = 2, 8, 32, 128 and 512 (lafpc at cmax 5 vs cmax 1,
+     interleaved, clean). At 1 thread only lafpc switches coroutines. laf does not, because of the
+     §4(h) layout bug (SWDBG: every decision resumes coroutine 0). So this cost accounts for the
+     lafpc FAILs, and laf's points measure the same-coroutine path.
+
+     **The mechanism, a cache refill, is inferred, not measured.** The idea is that the resumed
+     transaction's working set and the candidate's predicted sets are no longer in L1. The
+     M1–M3 microbenchmarks are hot by design, and the cold bound (all-DRAM) is 8–60× larger, so
+     the size fits. But no hardware counters were available. The in-situ trace build saw only
+     +92 ns of this difference at R+W = 128, against +187 ns (CPU 8) and +517 ns (CPU 12) in the
+     uninstrumented probes. It located about 57 ns of those 92 ns: the candidate precheck
+     +38 ns, the retried execution +17 ns per abort, the resume path +3 ns. The rest is
+     unlocated.
+   - **(b) laf_CI's +34% at R+W = 128 is only partly accounted for.**
+     - The excess over Δ_pred is 50–57 ns: Δ_meas is 225.3 ns in E6m4 and 217.4 ns in the
+       probe, against a Δ_pred of 167.9 ns.
+     - The trace attributes **at most about 21 ns** to a slower retried transaction, and that
+       figure is laf at cmax 1. For laf at **cmax 5**, the configuration that fails, the same row
+       shows **5.8 ns**.
+     - laf at cmax 1 and at cmax 5 run the same code path, yet they differ by 15 ns there. That
+       is the trace's noise floor, the same size as the effect.
+     - Add about +6 ns for the copy over m3 and +2 ns for the switch path. The trace then
+       accounts for roughly 14–29 ns, and **the remaining 20–45 ns is unlocated**.
+     - Self-eviction is a hypothesis consistent with this, not a finding: the copy and scan
+       touch about 8 KB next to a footprint of about 36 KB, close to the 48 KB L1D.
 4. **Ruled out:**
    - **The abort-count basis:** `aborted:` = 3T exactly in every run of every build, and the
      trace's event counts are exact.
@@ -56,7 +73,7 @@ not applied on the branch.
    - **The cost of the switcher loop's bookkeeping:** it is about 12 ns in situ, matching
      m1(rand) + m2.
    - **Run-to-run noise:** spreads are 0.1–3% when interleaved, except for lafpc at cmax 5,
-     whose spread is itself part of effect (a).
+     whose run-to-run variation goes with effect (a).
 
 ## The check
 
@@ -198,13 +215,25 @@ Reading:
   - the copy is 71 ns vs 62 ns.
 - **lafpc's precheck** sits in the switcher loop. For the same coroutine, cmax 1, it costs what
   laf's `int_stm_prepare` scan costs: 88 vs 78 ns at R+W = 128. For a *different* coroutine,
-  cmax 5, it costs more (126 ns), because that candidate's predicted sets and lock words were
-  last touched four aborts earlier.
-- **The retried transaction** runs 0.7 / 4.3 / 21 ns slower in laf than in suicide at R+W = 2 /
-  32 / 128. That is effect (b). Under lafpc at cmax 5 it runs a further +2 / +14 / +13 ns slower
-  than at cmax 1. The trace build sums to a smaller cmax 5 − 1 difference (+92 ns at R+W = 128)
-  than the uninstrumented probes, which measured +187 ns (CPU 8) and +517 ns (CPU 12). The size
-  of effect (a) varies from run to run.
+  cmax 5, it costs more (126 ns). Presumably that is because that candidate's predicted sets and
+  lock words were last touched four aborts earlier; without hardware counters this is an
+  inference.
+- **The retried transaction:**
+  - laf at cmax 1 runs it 0.7 / 4.3 / 21 ns slower than suicide at R+W = 2 / 32 / 128.
+  - laf at cmax 5, which runs the same code path and is the configuration that FAILs, runs it
+    only 0.8 / 2.8 / 5.8 ns slower.
+  - The two laf builds differ by up to 15 ns at R+W = 128, so the noise floor of this row is
+    about the size of the effect. It does not establish the self-eviction hypothesis of item 3(b)
+    above.
+  - Under lafpc at cmax 5 it runs a further +2 / +14 / +13 ns slower than at cmax 1.
+- **The trace build and the probes disagree in size.** The trace build's own cmax 5 − 1
+  difference at R+W = 128 (+92 ns) is smaller than the uninstrumented probes' (+187 ns on CPU 8,
+  +517 ns on CPU 12). Of those 92 ns, the segments locate about 57 ns:
+  - the precheck, +38 ns;
+  - the retried execution, +17 ns per abort;
+  - resume and post, +3 ns.
+
+  Effect (a)'s size varies from run to run, and its mechanism is not resolved by the trace.
 
 ## 6. Candidate causes and verdicts
 
@@ -212,8 +241,8 @@ Reading:
 |---|---|---|
 | noise in single runs | interleaved probe, 5 runs, spreads | **cause of Task 13's 1.4–2.7× and of the negative Δ**: SMT contention on the pinned CPU's sibling, made worse by block ordering (§1) |
 | switcher_run bookkeeping not in M1–M3 (CI update, status checks, decide loop, aco bookkeeping) | trace: switcher-loop segment | **refuted**: about 12 ns, equal to m1(rand) + m2; yield + resume below M1 |
-| cache effects of 5 coroutines' tx descriptors and sets | cmax 5 vs 1, laf vs lafpc, trace, cold bound | **confirmed, effect (a)**: +14…+517 ns per abort, only when a different coroutine is resumed (lafpc); 8–60× below the cold bound (720–11 021 ns), and run-to-run variable |
-| self-eviction by the copy and scan (found here) | trace: retried tx execution, laf vs suicide | **confirmed, effect (b)**: +21 ns at R+W = 128, under 5 ns below |
+| cache effects of 5 coroutines' tx descriptors and sets | cmax 5 vs 1, laf vs lafpc, trace, cold bound | **size measured, mechanism inferred (effect (a))**: +14…+517 ns per abort, only when a different coroutine is resumed (lafpc); 8–60× below the cold bound (720–11 021 ns), run-to-run variable. Consistent with a cache refill, but there were no hardware counters, and the trace located only about 57 of its own 92 ns (vs 187–517 ns uninstrumented) |
+| self-eviction by the copy and scan (hypothesis raised here) | trace: retried tx execution, laf vs suicide | **not established**: +21 ns for laf cmax 1 but +5.8 ns for laf cmax 5 (the FAILing configuration) at R+W = 128, within the trace's ≈15 ns noise floor. laf's R+W = 128 excess of 50–57 ns is only partly accounted for (about 14–29 ns); 20–45 ns is unlocated |
 | abort-count basis | `aborted:`, trace counts, `-F0` control | **refuted**: exact counts; the non-abort difference is ≤ 6 ns |
 | lafpc's retry path (no `int_stm_prepare` block for policy ≥ 4); can the switch build beat suicide? | lafpc c1 vs laf c1; suicide trace | **the switch build does not beat suicide** in any clean measurement. lafpc c1 ≈ laf c1 (its precheck replaces laf's prepare scan, at the same cost). The suicide build does no extra per-abort work: its rollback is a strict subset (copy and prepare segments of about 1 ns, the same lock release) |
 | per-coroutine `-F` counting | txbench source, `aborted:` | **refuted**: one counter per coroutine, F·T aborts in every build |
@@ -223,17 +252,19 @@ Reading:
 None was added. A term for effect (a) would have to be measured independently. One option is a
 microbenchmark that resumes a coroutine whose working set of W bytes four other coroutines have
 evicted, combined with the policy's measured rate of coroutine changes per decision (SWDBG: 0
-for laf at 1 thread, 1 for lafpc). That is possible, but it was not built here, for three
-reasons:
+for laf at 1 thread, 1 for lafpc). That presumes the mechanism is a cache refill, which is only
+inferred here. It was not built, for four reasons:
 
-- The effect depends on cache sizes and on memory layout. It varies ±10% in run time between
-  processes of the same binary on the same CPU. A microbenchmark would therefore not predict it
-  to ±25%.
-- It is machine-specific. EPYC 7R13 has a 32 KB L1D and a 512 KB L2, against 48 KB and 2 MB
+- With no hardware counters, nothing here shows that a refill microbenchmark measures the same
+  cost.
+- If it is a refill, it depends on cache sizes and on memory layout. lafpc at cmax 5 varies ±10%
+  in run time between processes of the same binary on the same CPU, so a microbenchmark would
+  not predict it to ±25%.
+- It would be machine-specific. EPYC 7R13 has a 32 KB L1D and a 512 KB L2, against 48 KB and 2 MB
   here.
-- Effect (b) would need yet another term.
+- laf's R+W = 128 residual is not even located, so there is no measured term to add for it.
 
-Fitting either term from the M4 data is forbidden. M4 therefore stays FAIL at the four points
+Fitting a term from the M4 data is forbidden. M4 therefore stays FAIL at the four points
 above, and this document is the investigation the spec asks for.
 
 ## 8. What the data supports for the paper
@@ -245,8 +276,10 @@ above, and this document is the investigation the spec asks for.
   per abort at R+W = 2 / 8 / 32 / 128), switching costs 0.75× the retry at R+W = 2 and
   0.2–0.7× from R+W = 32 on. This is the R1.3 fine-grained-transaction answer.
 - **The component decomposition** (M1 coroutine switch about 13.6 ns, decide 3–17 ns, `rand()`
-  9 ns, M3 linear in the set size) explains the same-coroutine path to within about 30%. It
-  does not include the cost of switching to a cold context, and the paper should say so.
+  9 ns, M3 linear in the set size) predicts the same-coroutine path to within about 30%,
+  except at R+W = 128 (+34%, partly unlocated). It does not include the extra cost of resuming a
+  different coroutine. That cost is measured, but its mechanism (probably a cache refill) is
+  inferred, and the paper should say so.
 - **Kernel-level alternatives** (M1): `sched_yield` 114 ns, self-signal 843 ns and condvar
   ping-pong 2 481 ns, against 13.6 ns for a coroutine switch round trip.
 
