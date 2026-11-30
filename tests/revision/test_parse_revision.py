@@ -936,6 +936,37 @@ class PlotTest(unittest.TestCase):
         self.assertEqual(self.pl.failed_counts(runs), {('a', 'x'): 1})
         self.assertEqual(self.pl.rejected_counts(runs), {('a', 'x'): 1, ('b', 'x'): 1})
 
+    def test_settle_label_counts_runs_that_never_settle(self):
+        # Final review 2, C-1: settle_s is NaN for a run that never settles. A median that skips
+        # NaN must not be printed as if every run had settled.
+        nan = float('nan')
+        self.assertEqual(self.pl.settle_label([7.28, nan, nan]), '1/3 settle,\nmedian 7.3 s')
+        self.assertEqual(self.pl.settle_label([nan, 61.4, 70.0]), '2/3 settle,\nmedian 65.7 s')
+        self.assertEqual(self.pl.settle_label([nan, nan]), 'settles:\nnever (0/2)')
+        self.assertEqual(self.pl.settle_label([1.0, 3.0, 2.0]), 'settles at\n2.0 s (3/3)')
+        self.assertEqual(self.pl.settle_label([]), '')
+
+    def test_e7_figure_says_how_many_long_runs_settle(self):
+        # C-1 on the figure itself: intruder_long with one of three complete MCATS runs settling.
+        import pandas as pd
+        from unittest import mock
+        d = os.path.join(self.tmp, 'e7_settle')
+        shutil.copytree(self.csv, d)
+        runs = pd.read_csv(os.path.join(d, 'runs.csv'))
+        long_mcats = runs[(runs['exp'] == 'E7') & (runs['tag'] == 'mcats') & (runs['bench'] == 'intruder_long')]
+        self.assertEqual(len(long_mcats), 1)
+        extra = pd.concat([long_mcats, long_mcats])
+        extra['run_id'] = [long_mcats['run_id'].iloc[0] + s for s in ('x', 'y')]
+        extra['settle_s'] = float('nan')
+        runs.loc[long_mcats.index, 'settle_s'] = 7.28
+        pd.concat([runs, extra]).to_csv(os.path.join(d, 'runs.csv'), index=False)
+        figs = []
+        with mock.patch.object(self.pl, 'save', lambda fig, out, name: figs.append(fig) or []):
+            self.pl.e7_mcats(self.pl.Data(d), os.path.join(d, 'fig'))
+        texts = [t.get_text() for ax in figs[0].axes for t in ax.texts]
+        self.assertIn('1/3 settle,\nmedian 7.3 s', texts)
+        self.assertFalse([t for t in texts if t.startswith('settles at')], texts)
+
     def test_mixed_thread_counts_need_a_choice(self):
         import pandas as pd
         mixed = os.path.join(self.tmp, 'mixed')

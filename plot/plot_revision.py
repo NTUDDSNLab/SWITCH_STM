@@ -738,6 +738,23 @@ def e6_ablation(D, out):
 # E7 MCATS
 # ---------------------------------------------------------------------------------------
 
+def settle_label(settle_s):
+    """The E7 label of one long benchmark from the settle_s of its complete MCATS runs. NaN is
+    a run that never settles, so the count of runs that do is part of the label: a median alone
+    would skip the NaNs and read as if every run had settled (final review 2, C-1)."""
+    vals = [float(v) for v in settle_s]
+    done = [v for v in vals if not math.isnan(v)]
+    n, k = len(vals), len(done)
+    if n == 0:
+        return ''
+    if k == 0:
+        return f'settles:\nnever (0/{n})'
+    med = float(np.median(done))
+    if k == n:
+        return f'settles at\n{med:.1f} s ({k}/{n})'
+    return f'{k}/{n} settle,\nmedian {med:.1f} s'
+
+
 def e7_mcats(D, out):
     runs = D.runs('E7', one_thread_count=False)
     good = ok_only(runs)
@@ -778,8 +795,8 @@ def e7_mcats(D, out):
             sorted(t for t in set(longr['tag']) if t not in ('mcats', 'suicide', 'switch_laf_CI'))
         gl = good[good['bench'].isin(lb)]
         mean = gl.groupby(['tag', 'bench'])['time_s'].mean()
-        settle = gl[gl['tag'] == 'mcats'].groupby('bench')['settle_s'].median() \
-            if 'settle_s' in gl.columns else pd.Series(dtype=float)
+        settle = gl[gl['tag'] == 'mcats'].groupby('bench')['settle_s'].apply(list).to_dict() \
+            if 'settle_s' in gl.columns else {}
         nf = failed_counts(longr)
         w = 0.8 / len(tags)
         for k, t in enumerate(tags):
@@ -789,9 +806,8 @@ def e7_mcats(D, out):
             ax.bar(x, ys, width=w * 0.9, color=color(t), label=disp(t) + (f' ({nft} failed runs)' if nft else ''))
             if t == 'mcats':
                 for xi, b, yv in zip(x, lb, ys):
-                    s = settle.get(b, np.nan)
-                    lab = 'settles:\nnever' if np.isnan(s) else f'settles at\n{s:.1f} s'
-                    if not np.isnan(yv):
+                    lab = settle_label(settle.get(b, []))
+                    if lab and not np.isnan(yv):
                         ax.text(xi, yv * 0.97, lab, ha='center', va='top', fontsize=6, color=INK)
         ax.set_xticks(range(len(lb)), lb)
         ax.set_ylabel('mean time (s)')
@@ -801,8 +817,9 @@ def e7_mcats(D, out):
     fig.suptitle('E7: MCATS thread sweep (standard inputs) and long inputs', x=0.0, ha='left', fontsize=9)
     note(fig, 'Every E7 run has the throughput sampler on (STM_THROUGHPUT_SAMPLE), MCATS and SwitchSTM alike: '
               'these times are instrumented and are not comparable with E1 or E8. Means over complete runs; '
-              'failed runs (e.g. MCATS yada crashes) are counted on the points. "settles": median start of the '
-              'final +-1 max_admitted stretch of >= 10 tuning cycles (runs.csv settle_s).')
+              'failed runs (e.g. MCATS yada crashes) are counted on the points. "settles": start of the final '
+              '+-1 max_admitted stretch of >= 10 tuning cycles (runs.csv settle_s); k/n = complete MCATS runs '
+              'that reach one, with the median over those k runs only.')
     return save(fig, out, 'e7_mcats')
 
 
