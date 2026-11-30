@@ -719,5 +719,70 @@ class PinTest(unittest.TestCase):
         self.assertRegex(p.stdout, r'pinned with taskset -c \d+')
 
 
+class McatsConfTest(unittest.TestCase):
+    """Final review I2 (ruling R30): every MCATS run gets its benchmark's mcats_conf.txt, as
+    stmMCATS's run_experiments.py does, and the CONFIG check expects exactly that conf."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.mcats = os.path.join(self.tmp, 'stmMCATS')
+        for folder, tx in (('bayes', 10), ('labyrinth', 10), ('intruder', 1000)):
+            os.makedirs(os.path.join(self.mcats, 'stamp', folder))
+            with open(os.path.join(self.mcats, 'stamp', folder, 'mcats_conf.txt'), 'w') as f:
+                f.write(f'TX_PER_CYCLE={tx} INITIAL_MAX_ADMITTED_TX=8\n')
+        self.out = os.path.join(self.tmp, 'out')
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def run_of(self, bench):
+        b = bench.split('_')[0]
+        return ex.Run('mcats', None, False, 5, [ex.TS], bench, f'{self.mcats}/stamp/{b}/{b} -t', 32)
+
+    def test_expected_config_agrees_with_the_conf_written(self):
+        from unittest import mock
+        from scripts.revision import mcats_run
+        seen = []
+
+        def fake(cmd, cwd, env=None, timeout=rev_run.TIMEOUT):
+            with open(os.path.join(cwd, 'mcats_conf.txt')) as f:
+                seen.append(mcats_run.parse_conf(f.read()))
+            return 'out', 'ok', 0.1
+
+        with mock.patch.object(ex, 'MCATS_DIR', self.mcats), mock.patch.object(rev_run, 'run_command', fake):
+            for bench, tx in (('bayes', '10'), ('labyrinth', '10'), ('genome', '1000'),
+                              ('intruder_long', '1000'), ('genome_long', '1000'), ('bayes', '10')):
+                run = self.run_of(bench)
+                rev_run.execute(run, self.out)
+                cfg = ex.expected_config_for(run)
+                self.assertEqual((cfg['TX_PER_CYCLE'], cfg['INIT_ADMITTED']),
+                                 (seen[-1]['TX_PER_CYCLE'], seen[-1]['INITIAL_MAX_ADMITTED_TX']), bench)
+                self.assertEqual(cfg['TX_PER_CYCLE'], tx, bench)
+                rec = rev_run.run_record(run, 'test', 'ok', 0.1, 0.0)
+                self.assertEqual(rec['mcats_conf']['TX_PER_CYCLE'], tx, bench)
+        self.assertEqual(rev_run.run_record(ex.Run('suicide', None, False, 5, [], 'genome', GENOME, 32),
+                                            'test', 'ok', 0.1, 0.0).get('mcats_conf'), None)
+
+    def test_meta_records_the_per_benchmark_rule(self):
+        from unittest import mock
+        with mock.patch.object(ex, 'MCATS_DIR', self.mcats):
+            m = rev_run.mcats_conf_meta([self.run_of('bayes'), self.run_of('genome'), self.run_of('bayes'),
+                                         ex.Run('suicide', None, False, 5, [], 'genome', GENOME, 32)])
+        self.assertIn('per benchmark', m['rule'])
+        self.assertEqual(sorted(m['per_bench']), ['bayes', 'genome'])
+        self.assertEqual(m['per_bench']['bayes'], {'source': 'stamp/bayes/mcats_conf.txt',
+                                                   'TX_PER_CYCLE': '10', 'INITIAL_MAX_ADMITTED_TX': '8'})
+        self.assertEqual(m['per_bench']['genome']['source'], 'MCATS_CONF')
+        self.assertIsNone(rev_run.mcats_conf_meta(ex.build('E8', 'local')))
+
+    @unittest.skipUnless(os.path.isdir(os.path.join(ex.MCATS_DIR, 'stamp')), 'no MCATS tree')
+    def test_real_tree_registry(self):
+        e7 = {(r.bench, r.threads): r for r in ex.build('E7', 'local') if r.label == 'mcats'}
+        for bench, tx in (('bayes', '10'), ('labyrinth', '10'), ('genome', '1000'), ('yada', '1000'),
+                          ('genome_long', '1000'), ('vacation_high_long', '1000')):
+            run = e7[(bench, 32)]
+            self.assertEqual(ex.expected_config_for(run)['TX_PER_CYCLE'], tx, bench)
+
+
 if __name__ == '__main__':
     unittest.main()

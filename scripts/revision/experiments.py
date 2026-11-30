@@ -18,6 +18,9 @@ Calls made here where spec §6 leaves a detail open (each is in the Task 9 repor
 - E7: the MCATS thread sweep covers all 10 STAMP benchmarks at 1, 2, 4, 8, 16 and the
   profile's thread count (32 local, 128 EPYC), as spec §6 lists them (R21). Every E7 run has the throughput sampler on, MCATS's and SwitchSTM's
   alike, so the long-input comparison uses the same instrumentation on both sides.
+- MCATS (E4, E7) runs every benchmark with its own stmMCATS conf, stamp/<folder>/mcats_conf.txt,
+  else the root MCATS_CONF, as stmMCATS's run_experiments.py does (R30, mcats_run.conf_for):
+  TX_PER_CYCLE=10 for bayes and labyrinth, 1000 for the rest, long inputs included.
 - The local profile runs a reduced E6 M6 sweep (R+W in {2, 32, 512}, theta in {0, 1.2}).
 - E6m4 (M4, 1 thread) runs pinned with taskset to the CPU microbench/run_all.sh measures M1-M3
   on (scripts/revision/cpusel.py), so spec §8.9's M4 vs M1-M3 check compares one CPU (R22 m4).
@@ -160,7 +163,8 @@ def expected_config_for(run):
     if run.kind == 'microbench':
         return None
     if run.kind == 'mcats':
-        conf = dict(tok.split('=', 1) for tok in mcats_run.MCATS_CONF.split())
+        # the conf rev_run.execute writes for this benchmark (mcats_run.conf_for, ruling R30)
+        conf = mcats_run.conf_for(run.bench, MCATS_DIR)['values']
         return {'MCATS': '1', 'TS': '1' if TS in run.extra else '0',
                 'TX_PER_CYCLE': conf['TX_PER_CYCLE'], 'INIT_ADMITTED': conf['INITIAL_MAX_ADMITTED_TX']}
     return revlib.expected_config(run.label, run.cmax, run.extra)

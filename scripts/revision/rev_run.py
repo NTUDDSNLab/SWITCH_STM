@@ -26,7 +26,9 @@ also refuses a directory last written at another SwitchSTM commit unless
 --resume-across-commits is given (a phase with nothing left to run is not refused for that).
 Also written: meta.json (+ meta_history.jsonl), runs.jsonl (one record per execution, with
 wall time, status and the SwitchSTM commit), summary.json (complete and failed blocks per
-run), build/<label>.log.
+run), build/<label>.log. An MCATS run gets its benchmark's own mcats_conf.txt
+(mcats_run.conf_for: stmMCATS's stamp/<folder>/mcats_conf.txt, else MCATS_CONF), recorded as
+'mcats_conf' in its runs.jsonl record and, per benchmark, in meta.json.
 
 --threads replaces the thread count of every run (duplicates dropped); --bench keeps only the
 named benchmarks. The three config files (tinySTM/Makefile, stamp-master/common/Makefile.stm,
@@ -504,11 +506,11 @@ def execute(run, out_dir, pin_cpu=None):
     """Run one execution; pin_cpu runs it under 'taskset -c <pin_cpu>' (the logged command
     stays run.full_cmd)."""
     if run.kind == 'mcats':
-        # As mcats_run.run_one: STM_STATS=1, cwd = a run directory holding mcats_conf.txt.
+        # As mcats_run.run_one: STM_STATS=1, cwd = a run directory holding the benchmark's own
+        # mcats_conf.txt (mcats_run.conf_for, ruling R30; expected_config_for expects it).
         rundir = os.path.join(out_dir, 'rundir')
         os.makedirs(rundir, exist_ok=True)
-        with open(os.path.join(rundir, 'mcats_conf.txt'), 'w') as f:
-            f.write(mcats_run.MCATS_CONF)
+        mcats_run.write_conf(rundir, run.bench, ex.MCATS_DIR)
         return run_command(run.full_cmd, rundir, dict(os.environ, STM_STATS='1'),
                            timeout=mcats_run.TIMEOUT)
     cmd = run.full_cmd if pin_cpu is None else f'taskset -c {int(pin_cpu)} {run.full_cmd}'
@@ -520,9 +522,22 @@ def execute(run, out_dir, pin_cpu=None):
 # ---------------------------------------------------------------------------------------
 
 def run_record(run, profile, status, wall, t_start, git_hash=None):
-    return {'t_start': round(t_start, 3), 'profile': profile, 'label': run.label, 'tag': run.tag,
-            'cmax': run.cmax, 'extra': list(run.extra), 'bench': run.bench, 'threads': run.threads,
-            'cmd': run.full_cmd, 'status': status, 'wall_s': round(wall, 3), 'git_hash': git_hash}
+    rec = {'t_start': round(t_start, 3), 'profile': profile, 'label': run.label, 'tag': run.tag,
+           'cmax': run.cmax, 'extra': list(run.extra), 'bench': run.bench, 'threads': run.threads,
+           'cmd': run.full_cmd, 'status': status, 'wall_s': round(wall, 3), 'git_hash': git_hash}
+    if run.kind == 'mcats':                 # the conf execute() wrote for this run (R30)
+        rec['mcats_conf'] = mcats_run.conf_record(run.bench, ex.MCATS_DIR)
+    return rec
+
+
+def mcats_conf_meta(runs):
+    """meta.json 'mcats_conf' of a phase with MCATS runs (the rule and each benchmark's conf),
+    or None without MCATS runs."""
+    benches = sorted({r.bench for r in runs if r.kind == 'mcats'})
+    if not benches:
+        return None
+    return {'rule': mcats_run.CONF_RULE,
+            'per_bench': {b: mcats_run.conf_record(b, ex.MCATS_DIR) for b in benches}}
 
 
 def _append(path, text):
@@ -878,6 +893,7 @@ def do_experiment(exp, args, argv):
         meta_extra['new_default'] = args.default_policy or ex.NEW_DEFAULT
     if any(r.kind == 'mcats' for r in runs):
         meta_extra['yada_fix_mcats'] = yada_fix_state(os.path.join(ex.MCATS_DIR, 'stamp'))
+        meta_extra['mcats_conf'] = mcats_conf_meta(runs)
     pin_cpu = pin_cpu_for(runs)
     if pin_cpu is not None:
         meta_extra['pin_cpu'] = pin_cpu

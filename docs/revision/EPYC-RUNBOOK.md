@@ -176,6 +176,15 @@ The script stops on 2, 4 and 130.
 Some failures are expected. MCATS yada crashes in about 6% of runs (SIGSEGV in MCATS's own
 `stm_load`, ruling R24), and the parser reports the rate.
 
+MCATS (E4, E7) runs every benchmark with stmMCATS's own per-benchmark conf, as its
+`run_experiments.py` does (ruling R30): before each run the runner copies
+`MCATS/stamp/<app>/mcats_conf.txt` into the run directory, or the root conf
+(`mcats_run.MCATS_CONF`) when the app has none. Today that is `TX_PER_CYCLE=10` for bayes and
+labyrinth and `TX_PER_CYCLE=1000` for every other benchmark, the long inputs included
+(intruder, vacation and genome use their app folder's conf); `INITIAL_MAX_ADMITTED_TX=8`
+everywhere. The CONFIG check expects exactly these values, and `meta.json` (`mcats_conf`) and
+every MCATS record in `runs.jsonl` store them.
+
 E5 and E6m4 pin to one CPU, the first of the max-MAXMHZ group of `lscpu -e`
 (`scripts/revision/cpusel.py`). On EPYC every core has the same MAXMHZ, so that is CPU 0. Keep
 the machine otherwise idle while they run.

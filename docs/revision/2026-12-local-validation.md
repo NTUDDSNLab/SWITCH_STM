@@ -469,6 +469,11 @@ parentheses):
 MCATS is stmMCATS with the throughput sampler: 10 benchmarks at 1, 2, 4, 8, 16 and 32 threads,
 plus the long inputs at 32 threads for MCATS, suicide and laf_CI. 3 runs each.
 
+Local E4 and E7 ran before the final-review fix I2 (ruling R30), with the root `mcats_conf.txt`
+(TX_PER_CYCLE=1000) for every benchmark instead of stmMCATS's per-benchmark confs
+(TX_PER_CYCLE=10 for bayes and labyrinth), so the local MCATS bayes and labyrinth numbers below
+are not comparable with EPYC's, and `parse_revision.py` now reports their CONFIG as a mismatch.
+
 - **Calibration end (R26: `settle_s`, the start of the final stretch in which `max_admitted`
   stays within ±1 for at least 10 tuning cycles).**
   - MCATS settles in 24 of 30 runs at 1 thread and 24 of 30 at 2 threads.
