@@ -4,6 +4,22 @@ import csv
 import glob
 import statistics
 
+# Per-benchmark regex for the execution time a STAMP app prints (group 1 = seconds).
+# Also used by scripts/revision/experiments.py (log completeness); edit it here only.
+TIME_PATTERNS = {
+    'yada': r'Elapsed time\s+=\s+(\d+\.\d+)',
+    'intruder': r'Elapsed time\s+=\s+(\d+\.\d+)',
+    'kmeans_high': r'Time:\s+(\d+\.\d+)',
+    'kmeans_low': r'Time:\s+(\d+\.\d+)',
+    'bayes': r'Learn time\s+=\s+(\d+\.\d+)',
+    'vacation_high': r'Time\s+=\s+(\d+\.\d+)',
+    'vacation_low': r'Time\s+=\s+(\d+\.\d+)',
+    'genome': r'Time\s+=\s+(\d+\.\d+)',
+    'labyrinth': r'Elapsed time\s+=\s+(\d+\.\d+)',
+    'ssca2': r'Time taken for all is\s+(\d+\.\d+)',
+    'txbench': r'Time\s+=\s+(\d+\.\d+)'
+}
+
 def parse_log_files(log_dir, output_csv='stm_results.csv'):
     # Patterns
     exec_patterns = {
@@ -19,18 +35,7 @@ def parse_log_files(log_dir, output_csv='stm_results.csv'):
         'ssca2': r'Executing: ./ssca2/ssca2'
     }
     
-    time_patterns = {
-        'yada': r'Elapsed time\s+=\s+(\d+\.\d+)',
-        'intruder': r'Elapsed time\s+=\s+(\d+\.\d+)',
-        'kmeans_high': r'Time:\s+(\d+\.\d+)',
-        'kmeans_low': r'Time:\s+(\d+\.\d+)',
-        'bayes': r'Learn time\s+=\s+(\d+\.\d+)',
-        'vacation_high': r'Time\s+=\s+(\d+\.\d+)',
-        'vacation_low': r'Time\s+=\s+(\d+\.\d+)',
-        'genome': r'Time\s+=\s+(\d+\.\d+)',
-        'labyrinth': r'Elapsed time\s+=\s+(\d+\.\d+)',
-        'ssca2': r'Time taken for all is\s+(\d+\.\d+)'
-    }
+    time_patterns = TIME_PATTERNS
 
     results = {}
 

@@ -223,20 +223,27 @@ def set_max_cor(n, param_path='tinySTM/include/param.h'):
     with open(param_path, 'w') as f:
         f.write(new_content)
 
+# STAMP benchmark command lines (cwd stamp-master/, thread count appended after a space).
+BENCHMARK_MAP = {
+    "yada": "./yada/yada -a15 -i yada/inputs/ttimeu1000000.2 -t",
+    "intruder": "./intruder/intruder -a10 -l128 -n262144 -s1 -t",
+    "kmeans_low": "./kmeans/kmeans -m40 -n40 -t0.00001 -i kmeans/inputs/random-n65536-d32-c16.txt -p",
+    "kmeans_high": "./kmeans/kmeans -m15 -n15 -t0.00001 -i kmeans/inputs/random-n65536-d32-c16.txt -p",
+    "bayes": "./bayes/bayes -v32 -r4096 -n10 -p40 -i2 -e8 -s1 -t",
+    "vacation_low": "./vacation/vacation -n2 -q90 -u98 -r1048576 -t4194304 -c",
+    "vacation_high": "./vacation/vacation -n4 -q60 -u90 -r1048576 -t4194304 -c",
+    "genome": "./genome/genome -g16384 -s64 -n16777216 -t",
+    "labyrinth": "./labyrinth/labyrinth -i labyrinth/inputs/random-x512-y512-z7-n512.txt -t",
+    "ssca2": "./ssca2/ssca2 -s20 -i1.0 -u1.0 -l3 -p3 -t",
+    "txbench": "./txbench/txbench -r8 -w8 -s14 -z0 -T1000000 -t"
+}
+
+# The 10 STAMP benchmarks run when no -benchmark list is given, in this order.
+DEFAULT_BENCHMARKS = ["yada", "intruder", "kmeans_low", "kmeans_high", "bayes",
+                      "vacation_low", "vacation_high", "genome", "labyrinth", "ssca2"]
+
 def run_tests(log_file="output.stm", threads=16, benchmarks=None, RSS=False):
-    benchmark_map = {
-        "yada": "./yada/yada -a15 -i yada/inputs/ttimeu1000000.2 -t",
-        "intruder": "./intruder/intruder -a10 -l128 -n262144 -s1 -t",
-        "kmeans_low": "./kmeans/kmeans -m40 -n40 -t0.00001 -i kmeans/inputs/random-n65536-d32-c16.txt -p",
-        "kmeans_high": "./kmeans/kmeans -m15 -n15 -t0.00001 -i kmeans/inputs/random-n65536-d32-c16.txt -p",
-        "bayes": "./bayes/bayes -v32 -r4096 -n10 -p40 -i2 -e8 -s1 -t",
-        "vacation_low": "./vacation/vacation -n2 -q90 -u98 -r1048576 -t4194304 -c",
-        "vacation_high": "./vacation/vacation -n4 -q60 -u90 -r1048576 -t4194304 -c",
-        "genome": "./genome/genome -g16384 -s64 -n16777216 -t",
-        "labyrinth": "./labyrinth/labyrinth -i labyrinth/inputs/random-x512-y512-z7-n512.txt -t",
-        "ssca2": "./ssca2/ssca2 -s20 -i1.0 -u1.0 -l3 -p3 -t",
-        "txbench": "./txbench/txbench -r8 -w8 -s14 -z0 -T1000000 -t"
-    }
+    benchmark_map = BENCHMARK_MAP
 
     tests = []
     if benchmarks:
@@ -246,18 +253,7 @@ def run_tests(log_file="output.stm", threads=16, benchmarks=None, RSS=False):
             else:
                  print(f"Warning: Benchmark '{b}' not found.")
     else:
-        tests = [
-            benchmark_map["yada"],
-            benchmark_map["intruder"],
-            benchmark_map["kmeans_low"],
-            benchmark_map["kmeans_high"],
-            benchmark_map["bayes"],
-            benchmark_map["vacation_low"],
-            benchmark_map["vacation_high"],
-            benchmark_map["genome"],
-            benchmark_map["labyrinth"],
-            benchmark_map["ssca2"]
-        ]
+        tests = [benchmark_map[b] for b in DEFAULT_BENCHMARKS]
 
     for test in tests:
         timeout = 600

@@ -30,8 +30,9 @@ def _git_info(path):
     return {'hash': h or None, 'dirty': dirty}
 
 
-def write_meta(out_dir, argv):
-    """Write meta.json into out_dir and return its path."""
+def write_meta(out_dir, argv, extra=None):
+    """Write meta.json into out_dir and return its path. `extra` (a dict) adds or overrides
+    fields, e.g. the experiment name, profile and yada_fix of rev_run.py."""
     os.makedirs(out_dir, exist_ok=True)
     meta = {
         'hostname': socket.gethostname(),
@@ -43,6 +44,7 @@ def write_meta(out_dir, argv):
         'date': datetime.datetime.now().astimezone().isoformat(),
         'argv': list(argv),
     }
+    meta.update(extra or {})
     path = os.path.join(out_dir, 'meta.json')
     with open(path, 'w') as f:
         json.dump(meta, f, indent=2)
@@ -50,11 +52,14 @@ def write_meta(out_dir, argv):
 
 
 def parse_config_line(text):
-    """Parse the first 'CONFIG:' line of text into a key->value dict."""
+    """Parse the first 'CONFIG:' record of text into a key->value dict. The record may follow
+    other output on the same line: genome prints 'Creating gene and segments... ' without a
+    newline before TM_STARTUP prints the CONFIG line."""
     for line in text.splitlines():
-        if line.startswith('CONFIG:'):
+        pos = line.find('CONFIG:')
+        if pos >= 0:
             d = {}
-            for tok in line[len('CONFIG:'):].split():
+            for tok in line[pos + len('CONFIG:'):].split():
                 if '=' in tok:
                     k, v = tok.split('=', 1)
                     d[k] = v
