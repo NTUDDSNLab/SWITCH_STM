@@ -15,8 +15,13 @@
 # --dry-run prints every phase's run list and runs nothing. --resume runs only the shortfall.
 # --resume-across-commits, --allow-oversubscribe and --max-consecutive-timeouts N are passed to
 # every rev_run.py call (see rev_run.py --help).
+# A real run (not --dry-run) holds the repo-level lock results/revision/.rev_run.lock
+# (scripts/revision/runlock.py) for the whole campaign and passes it to its phases
+# (REV_RUN_LOCK_FD); a second run_epyc.sh, rev_run.py, perturbation.py or m4_probe.py started
+# meanwhile is refused (exit 2) with the lock file and this script's PID.
 set -u
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+ARGV="$*"
 PHASES=(E8 E1 E7 E3 E4 E2 E5 E6abl E6m4 E6m6)
 DRY=0
 OPTS=()
@@ -31,7 +36,7 @@ while [ $# -gt 0 ]; do
     --max-consecutive-timeouts)
       case "${2:-}" in ''|*[!0-9]*) echo "--max-consecutive-timeouts needs a number" >&2; exit 2;; esac
       OPTS+=(--max-consecutive-timeouts "$2"); shift 2;;
-    -h|--help) sed -n '2,17p' "$0"; exit 0;;
+    -h|--help) sed -n '2,21p' "$0"; exit 0;;
     *) echo "unknown argument: $1" >&2; exit 2;;
   esac
 done
@@ -51,6 +56,16 @@ fi
 
 ts() { date '+%Y-%m-%d %H:%M:%S'; }
 REV_RUN=(python3 "$HERE/rev_run.py")
+
+if [ "$DRY" = 0 ]; then
+  # One campaign at a time: lock on an fd this shell keeps open until it exits; the phases
+  # inherit the fd and accept it (runlock.acquire), anything else is refused.
+  LOCK=$(python3 "$HERE/runlock.py" --path) || exit 2
+  mkdir -p "$(dirname "$LOCK")" || exit 2
+  exec {LOCK_FD}>>"$LOCK" || exit 2
+  python3 "$HERE/runlock.py" --fd "$LOCK_FD" --pid $$ --what "run_epyc.sh $ARGV" || exit 2
+  export REV_RUN_LOCK_FD=$LOCK_FD
+fi
 rev_run() { "${REV_RUN[@]}" "$@" ${OPTS[@]+"${OPTS[@]}"}; }
 
 echo "[$(ts)] run_epyc.sh on $(hostname): phases ${SEL[*]} ${OPTS[*]:-}"

@@ -39,9 +39,14 @@ pinned with 'taskset -c <cpu>' to the CPU microbench/run_all.sh uses (scripts/re
 recorded as pin_cpu in meta.json. After --max-consecutive-timeouts (default 3) timeouts in a row,
 a run's remaining repetitions are skipped for this invocation (summary.json says so).
 
+A real run (not --dry-run or --estimate) holds the repo-level lock results/revision/.rev_run.lock
+(scripts/revision/runlock.py) for its whole duration, or the one run_epyc.sh passes down
+(REV_RUN_LOCK_FD); while another run holds it, the invocation is refused (exit 2) with the lock
+file and the holder's PID.
+
 Exit status: 0 every run complete; 3 the phase finished but runs failed (rerun the shortfall
-with --resume); 2 refused to start; 4 phase aborted (build failure, CONFIG mismatch);
-130 interrupted.
+with --resume); 2 refused to start (also: another revision run holds the lock); 4 phase aborted
+(build failure, CONFIG mismatch); 130 interrupted.
 """
 import argparse
 import collections
@@ -63,7 +68,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 from scripts.revision import experiments as ex  # noqa: E402
-from scripts.revision import cpusel, mcats_run, revlib  # noqa: E402
+from scripts.revision import cpusel, mcats_run, revlib, runlock  # noqa: E402
 
 REPO_ROOT = ex.REPO_ROOT
 STAMP_DIR = os.path.join(REPO_ROOT, 'stamp-master')
@@ -981,26 +986,37 @@ def main(argv=None):
             print(f'  TOTAL  {">= " if unknown else ""}{total / 3600:.1f} h{more}')
         return RC_OK
 
+    lock = None
+    if not args.dry_run:          # a real run: one at a time per checkout (runlock.py, I3)
+        try:
+            lock = runlock.acquire('rev_run.py ' + ' '.join(argv[1:]))
+        except runlock.LockHeld as e:
+            print(f'[{" ".join(args.exp)}] REFUSED: {e}', file=sys.stderr)
+            return RC_REFUSED
     for sig in (signal.SIGTERM, signal.SIGHUP):
         if signal.getsignal(sig) not in (signal.SIG_IGN, None):
             signal.signal(sig, _raise_interrupt)
     rc = RC_OK
-    for exp in args.exp:
-        try:
-            rc = max(rc, do_experiment(exp, args, argv))
-        except Refused as e:
-            print(f'[{exp}] REFUSED: {e}', file=sys.stderr)
-            return RC_REFUSED
-        except PhaseAborted as e:
-            print(f'[{exp}] ABORTED: {e}', file=sys.stderr)
-            return RC_ABORTED
-        except (RuntimeError, ValueError) as e:
-            print(f'[{exp}] ERROR: {e}', file=sys.stderr)
-            return RC_REFUSED
-        except KeyboardInterrupt:
-            print(f'[{exp}] INTERRUPTED (config files restored; rerun with --resume)', file=sys.stderr)
-            return RC_INTERRUPTED
-    return rc
+    try:
+        for exp in args.exp:
+            try:
+                rc = max(rc, do_experiment(exp, args, argv))
+            except Refused as e:
+                print(f'[{exp}] REFUSED: {e}', file=sys.stderr)
+                return RC_REFUSED
+            except PhaseAborted as e:
+                print(f'[{exp}] ABORTED: {e}', file=sys.stderr)
+                return RC_ABORTED
+            except (RuntimeError, ValueError) as e:
+                print(f'[{exp}] ERROR: {e}', file=sys.stderr)
+                return RC_REFUSED
+            except KeyboardInterrupt:
+                print(f'[{exp}] INTERRUPTED (config files restored; rerun with --resume)', file=sys.stderr)
+                return RC_INTERRUPTED
+        return rc
+    finally:
+        if lock is not None:
+            lock.release()
 
 
 if __name__ == '__main__':

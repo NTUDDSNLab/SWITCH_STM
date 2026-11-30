@@ -218,7 +218,13 @@ the step 3 recalibration or any later fix. When the change does not affect that 
 results/revision/E7/<host> results/revision/_old/E7-<host>`, and rerun the phase. Never delete
 a results directory.
 
-Do not run two `rev_run.py` or `run_epyc.sh` at once. They rewrite the same config files.
+Only one revision run can be active per checkout. `run_epyc.sh` holds the lock
+`results/revision/.rev_run.lock` (`scripts/revision/runlock.py`) for the whole campaign and
+passes it to its phases. A second `run_epyc.sh`, `rev_run.py`, `perturbation.py` or
+`m4_probe.py` started meanwhile is refused with exit 2, and the message names the lock file and
+the PID that holds it (`cat results/revision/.rev_run.lock`). `--dry-run` and `--estimate` do
+not take the lock, so they work during a campaign. The lock is released when its holder exits,
+also after a crash or a `kill`, so there is never a stale lock to delete.
 
 ## 7. Copy the results back
 

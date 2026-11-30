@@ -42,7 +42,7 @@ if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
 from scripts.revision import experiments as ex  # noqa: E402
-from scripts.revision import rev_run, revlib  # noqa: E402
+from scripts.revision import rev_run, revlib, runlock  # noqa: E402
 
 LIMIT = 0.03
 FLAG_NAMES = {ex.LAT: 'LAT', ex.TS: 'TS', ex.MP: 'MP'}
@@ -196,6 +196,11 @@ def main(argv=None):
     runs_path = os.path.join(out, 'runs.jsonl')
 
     if not args.analyze_only:
+        try:            # one revision run at a time per checkout (runlock.py, I3); held until exit
+            lock = runlock.acquire('perturbation.py ' + ' '.join(argv[1:]))  # noqa: F841
+        except runlock.LockHeld as e:
+            print(f'[PERT] REFUSED: {e}', file=sys.stderr)
+            return 2
         if os.path.exists(runs_path) and not args.resume:
             print(f'REFUSED: {out} has results; pass --resume or another --out', file=sys.stderr)
             return 2

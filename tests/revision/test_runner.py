@@ -622,9 +622,13 @@ class BuilderChecksTest(unittest.TestCase):
 
 class RunEpycOptionsTest(unittest.TestCase):
     def test_options_passed_to_rev_run(self):
-        tmp = tempfile.mkdtemp()
+        top = tempfile.mkdtemp()
         try:
-            shutil.copy(os.path.join(ROOT, 'scripts', 'revision', 'run_epyc.sh'), tmp)
+            # <top>/scripts/revision/: run_epyc.sh takes its lock (runlock.py) under <top>/results
+            tmp = os.path.join(top, 'scripts', 'revision')
+            os.makedirs(tmp)
+            for f in ('run_epyc.sh', 'runlock.py'):
+                shutil.copy(os.path.join(ROOT, 'scripts', 'revision', f), tmp)
             with open(os.path.join(tmp, 'rev_run.py'), 'w') as f:
                 f.write('import sys\nprint("ARGS " + " ".join(sys.argv[1:]))\n')
             p = subprocess.run(['bash', os.path.join(tmp, 'run_epyc.sh'), '--only', 'E1,E6m4',
@@ -645,7 +649,7 @@ class RunEpycOptionsTest(unittest.TestCase):
                                capture_output=True, text=True)
             self.assertEqual(p.returncode, 2)
         finally:
-            shutil.rmtree(tmp)
+            shutil.rmtree(top)
 
 
 LSCPU_HYBRID = """CPU CORE    MAXMHZ
