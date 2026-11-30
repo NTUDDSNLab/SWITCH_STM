@@ -87,8 +87,9 @@
 - Create: `docs/revision/2026-12-e2-defect-verification.md` (the report).
 
 **Interfaces:**
-- Produces, in `switch_table.h`:
-  - `void switch_dbg_on_decision(coroutine_array_t *ca, int chosen, int cur);` Updates per-coroutine `bypass` (live and not chosen → +1; chosen → 0), the per-thread `max_bypass`, `resumes[chosen]++`, and `unswitchable_excl`. `unswitchable_excl` is computed for policies 2/3 as: a live coroutine with `unswitchable == 1` whose `abort_count` was strictly below the chosen one's.
+- Produces:
+  - `static inline void switcher_note_decision(coroutine_array_t *ca, int chosen);` in `switcher.h`. Compiled when `SCHEDULE_POLICY >= 4 || defined(SWITCH_STM_DEBUG_STATS)`. Updates per-coroutine `bypass` (live and not chosen → +1; chosen → 0). Called in `switcher_run` right after every `switcher_decide`, in both phases. Policy 6 depends on it, so it is **not** debug-only.
+  - In `switch_table.h`, debug-only: `void switch_dbg_on_decision(coroutine_array_t *ca, int chosen, int cur);` Updates the per-thread `max_bypass` (read from `bypass`), `resumes[chosen]++`, and `unswitchable_excl`. `unswitchable_excl` is computed for policies 2/3 as: a live coroutine with `unswitchable == 1` whose `abort_count` was strictly below the chosen one's.
   - `void switch_dbg_on_destroy(coroutine_array_t *ca);` Counts `is_end == 0` coroutines; call it right before `coroutine_array_delete` in `switcher_run`.
   - `void switch_dbg_thread_merge(void);` Called at the end of `switcher_run`; adds to globals atomically.
   - `void switch_dbg_print(void);` Prints exactly one line: `SWDBG resumes=<r0>,<r1>,...,<r(cmax-1)> unswitchable_excl=<n> max_bypass=<n> destroyed_unfinished=<n> prechecks=<n> precheck_hits=<n> fallbacks=<n>`.
@@ -126,7 +127,7 @@
 - Create: `scripts/revision/check_old_policies_unchanged.sh`
 
 **Interfaces:**
-- Consumes: Task 2's `bypass` field and `switch_dbg_*` counters.
+- Consumes: Task 2's `bypass` field, `switcher_note_decision`, and the `switch_dbg_*` counters.
 - Produces:
   - `int stm_tx_predicted_conflict(struct stm_tx *tx);` Returns 1 iff some entry in `tx->pred_r_set` or `tx->pred_w_set` (first `nb_entries`) satisfies `LOCK_GET_WRITE(ATOMIC_LOAD(entry->lock))`. Returns 0 for `tx == NULL`.
   - `switcher_decide(ca, cur)` for policies 4–6, following spec §5 exactly. Ties go to the lower index. Never return a coroutine with `co->is_end == 1` while a live one exists. `lafb` forces the coroutine with the largest `bypass` once any `bypass >= SWITCH_BYPASS_LIMIT`.
@@ -139,7 +140,7 @@
   - `rndpc_never_current_never_ended`: 10 000 calls with cur = 2, index 4 ended, no conflicts. Result ∉ {2, 4}, and each of {0, 1, 3} is chosen at least 2 000 times.
   - `rndpc_only_current_live`: all but cur ended → cur.
   - `rndpc_conflict_filter`: cur = 0, conflict {_,1,1,0,1} → always 3.
-  - `lafb_bound`: `SWITCH_BYPASS_LIMIT = 4`, cmax = 5. Index 4 always conflicts and has the highest abort count. Simulate 100 decisions; feeding `switch_dbg_on_decision` updates `bypass`. Index 4 is chosen within every window of `K + cmax − 1 = 8` decisions.
+  - `lafb_bound`: `SWITCH_BYPASS_LIMIT = 4`, cmax = 5. Index 4 always conflicts and has the highest abort count. Simulate 100 decisions, calling `switcher_note_decision` after each to update `bypass`. Index 4 is chosen within every window of `K + cmax − 1 = 8` decisions.
   - `lafb_cmax1`: cmax = 1 → always 0.
 - [ ] **Step 2: Run** `make -C tests/switcher check`. Expected: FAIL (cases missing).
 - [ ] **Step 3: Implement** the policies, the conflict function, the `int_stm_prepare` guard and the script flags. Use xorshift32 with per-thread state seeded from `pthread_self()` and a counter.
@@ -333,6 +334,7 @@
     - groups runs by build configuration (one rebuild per configuration);
     - writes logs to `results/revision/<exp>/<host>/<label>_<threads>.stm` and `meta.json`;
     - after each run, checks the CONFIG line against `expected_config` and aborts the phase on a mismatch;
+    - refuses to start if `tinySTM/src`, `tinySTM/include` (except `param.h`) or `stamp-master/lib` have uncommitted changes, and lists them;
     - `--resume` counts complete runs per (label, bench, threads) and runs only the shortfall.
   - `def count_complete_runs(log_text: str, bench_cmd: str) -> int`: an `Executing:` block counts only if it contains `Time =` (or `Elapsed time:` for MCATS) and, for txbench, `verify: PASS`.
   - `run_epyc.sh [--dry-run] [--resume] [--only E3,E4]`:
@@ -371,6 +373,7 @@
     - `checks.csv` (check, subject, PASS/FAIL, detail).
   - Checks implemented (spec §8):
     - CONFIG vs label;
+    - genome prints `Sequence matches gene: yes`, else `fail_reason='genome_mismatch'`;
     - LAT n = committed;
     - non-switch W = S = 0;
     - TS last = committed;
