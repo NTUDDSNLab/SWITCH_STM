@@ -52,9 +52,11 @@ def read_csv(path):
 
 
 class TmpResults:
-    """A results/<exp>/fixhost tree in a temp dir, with logs given as text."""
+    """A results/<exp>/fixhost tree in a temp dir, with logs given as text. Its summary.json
+    plans what the logs hold, plus `plan` entries (label, bench, threads); summary=False
+    writes none."""
 
-    def __init__(self, exp, logs, meta=None, rejected=None):
+    def __init__(self, exp, logs, meta=None, rejected=None, plan=(), summary=True):
         self.root = tempfile.mkdtemp(prefix='t10_')
         self.dir = os.path.join(self.root, exp, 'fixhost')
         os.makedirs(self.dir)
@@ -68,6 +70,21 @@ class TmpResults:
         import json
         with open(os.path.join(self.dir, 'meta.json'), 'w') as f:
             json.dump(meta or {'runner': 'scripts/revision/rev_run.py', 'runs_required': 1}, f)
+        if summary:
+            from scripts.revision import rev_run
+            runs = []
+            for name, text in logs.items():
+                parsed = pr.parse_log_name(name)
+                if parsed is None:
+                    continue
+                label, cmax, threads = parsed
+                for cmd, _ in rev_run.iter_blocks(text):
+                    runs.append((label, pr.identify_bench(cmd, threads), threads, cmax))
+            runs += [(l, b, t, None) for l, b, t in plan]
+            rows = [{'label': l, 'tag': l if c is None else f'{l}_cmax{c}', 'bench': b, 'threads': t,
+                     'cmax': c or 5, 'required': 1} for l, b, t, c in dict.fromkeys(runs)]
+            with open(os.path.join(self.dir, 'summary.json'), 'w') as f:
+                json.dump({'experiment': exp, 'required': 1, 'runs': rows}, f)
         self.exp = exp
 
     def parse(self, **kw):
@@ -514,8 +531,26 @@ class M4Test(unittest.TestCase):
         finally:
             shutil.rmtree(tmp)
         c = checks_of(P, 'm4_consistency')
-        self.assertEqual([x['verdict'] for x in c], ['FAIL'])
+        self.assertEqual({x['verdict'] for x in c}, {'FAIL'})
+        self.assertEqual(len(c), 1 + 4)                  # the host row + 2 labels x 2 R+W not evaluated
         self.assertIn('no mb.csv', c[0]['detail'])
+
+    def test_m4_planned_label_without_runs(self):
+        # the phase stopped before lafpc_CI: summary.json plans it, its log is gone
+        tmp = tempfile.mkdtemp()
+        try:
+            shutil.copytree(os.path.join(RESULTS, 'E6m4'), os.path.join(tmp, 'E6m4'))
+            shutil.copytree(os.path.join(RESULTS, 'E5'), os.path.join(tmp, 'E5'))
+            os.remove(os.path.join(tmp, 'E6m4', 'fixhost', 'switch_lafpc_CI_1.stm'))
+            P = pr.parse(tmp, ['E6m4'])
+        finally:
+            shutil.rmtree(tmp)
+        c = {x['subject']: x for x in checks_of(P, 'm4_consistency')}
+        for rw in (2, 8):
+            x = c[f'E6m4/fixhost/switch_lafpc_CI/txbench_rw{rw}_F3']
+            self.assertEqual(x['verdict'], 'FAIL')
+            self.assertIn('no complete runs: 0 switch_lafpc_CI, 2 suicide', x['detail'])
+        self.assertEqual(c['E6m4/fixhost/switch_laf_CI/txbench_rw2_F3']['verdict'], 'PASS')
 
     def test_txbench_set_sizes(self):
         # R+W = 2: 1 read + read/write of s and d + the done word (read and written)
@@ -525,6 +560,85 @@ class M4Test(unittest.TestCase):
         n_r, n_w = pr.txbench_set_sizes(256, 256, 14)
         self.assertAlmostEqual(n_r, 737.1, delta=737.1 * 0.01)
         self.assertAlmostEqual(n_w, 505.0, delta=505.0 * 0.01)
+
+
+class PlanTest(unittest.TestCase):
+    """Configurations and experiments with no block at all must FAIL, not vanish."""
+
+    def test_planned_config_missing_from_logs(self):
+        cfg = CFG['lafpc_CI'].replace('CI=1', 'CI=0').replace('SWDBG=0', 'SWDBG=1')
+        rec = ('SWDBG resumes=2000,64,64,64,64 unswitchable_excl=0 max_bypass=9 destroyed_unfinished=0 '
+               'prechecks=9 precheck_hits=1 fallbacks=0')
+        t = TmpResults('E2', {'switch_lafpc_32.stm': block(INTRUDER, cfg, 'Elapsed time    = 4.0 seconds',
+                                                           'committed:1, aborted:0 ', rec)},
+                       plan=[('switch_lafb', 'yada', 32), ('switch_rndpc', 'intruder', 32)])
+        try:
+            P = t.parse()
+        finally:
+            t.cleanup()
+        v = {(c['check'], c['subject']): c for c in P.checks.rows()}
+        self.assertEqual(v[('complete', 'E2/fixhost/switch_lafpc/intruder/t32')]['verdict'], 'PASS')
+        self.assertEqual(v[('swdbg_resume_all', 'E2/fixhost/switch_lafpc/intruder/t32')]['verdict'], 'PASS')
+        for tag, bench in (('switch_lafb', 'yada'), ('switch_rndpc', 'intruder')):
+            c = v[('complete', f'E2/fixhost/{tag}/{bench}/t32')]
+            self.assertEqual(c['verdict'], 'FAIL')
+            self.assertIn('no block in the logs', c['detail'])
+            self.assertEqual(v[('swdbg_resume_all', f'E2/fixhost/{tag}/{bench}/t32')]['verdict'], 'FAIL')
+        self.assertEqual(v[('swdbg_lafb_bound', 'E2/fixhost/switch_lafb/yada/t32')]['verdict'], 'FAIL')
+        self.assertIn('summary.json', v[('planned', 'E2/fixhost')]['detail'])
+
+    def test_plan_from_registry_without_summary(self):
+        # no summary.json: experiments.build(E1, local) with meta.json's --bench genome
+        meta = {'runner': 'scripts/revision/rev_run.py', 'runs_required': 1, 'profile': 'local',
+                'argv': ['scripts/revision/rev_run.py', 'E1', '--profile', 'local', '--bench', 'genome']}
+        cfg = CFG['lafpc_CI'].replace('MP=0', 'MP=1')
+        t = TmpResults('E1', {'switch_lafpc_CI_32.stm': block(
+            GENOME, 'Creating gene and segments... ' + cfg, 'Time = 0.365394', 'Sequence matches gene: yes',
+            'committed:2500228, aborted:275699 ', *PSCR)}, meta=meta, summary=False)
+        try:
+            P = t.parse()
+        finally:
+            t.cleanup()
+        complete = {c['subject']: c['verdict'] for c in checks_of(P, 'complete')}
+        self.assertEqual(len(complete), 14)                   # 7 policies x (no CI, CI), genome only
+        self.assertEqual(complete['E1/fixhost/switch_lafpc_CI/genome/t32'], 'PASS')
+        self.assertEqual(sum(v == 'FAIL' for v in complete.values()), 13)
+        self.assertIn('experiments.build', checks_of(P, 'planned')[0]['detail'])
+
+    def test_unknown_plan_fails(self):
+        t = TmpResults('E6abl', {'suicide_32.stm': block(INTRUDER, CFG['suicide'], 'Elapsed time    = 4.0 seconds',
+                                                         'committed:1, aborted:0 ')}, summary=False)
+        try:
+            P = t.parse()
+        finally:
+            t.cleanup()
+        c = checks_of(P, 'planned')
+        self.assertEqual([x['verdict'] for x in c], ['FAIL'])
+        self.assertIn('planned runs are unknown', c[0]['detail'])
+
+    def test_requested_experiment_missing(self):
+        tmp = tempfile.mkdtemp()
+        try:
+            shutil.copytree(os.path.join(RESULTS, 'E3'), os.path.join(tmp, 'E3'))
+            P = pr.parse(tmp, ['E3', 'E8'])
+            self.assertEqual([(c['subject'], c['verdict']) for c in checks_of(P, 'experiment')], [('E8', 'FAIL')])
+            P = pr.parse(tmp, ['E3'], hosts=['fixhost', 'epyc'])
+            self.assertEqual([(c['subject'], c['verdict']) for c in checks_of(P, 'experiment')],
+                             [('E3/epyc', 'FAIL')])
+            out = os.path.join(tmp, 'csv')
+            p = subprocess.run([sys.executable, PARSER, tmp, '--exp', 'E3', 'E8', '--out', out],
+                               capture_output=True, text=True)
+            self.assertEqual(p.returncode, 1)
+            self.assertIn('FAIL experiment E8: 1 of 1 FAIL: no ', p.stderr)
+            self.assertIn('no directory for E8', p.stdout)
+            p = subprocess.run([sys.executable, PARSER, tmp, '--exp', 'E3', '--out', out],
+                               capture_output=True, text=True)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            p = subprocess.run([sys.executable, PARSER, tmp, '--exp', 'E8', '--out', out],
+                               capture_output=True, text=True)
+            self.assertEqual(p.returncode, 2)
+        finally:
+            shutil.rmtree(tmp)
 
 
 class BenchIdentityTest(unittest.TestCase):
@@ -630,14 +744,25 @@ class FixtureTreeTest(unittest.TestCase):
             ('genome', 'E8/fixhost/shrink/genome/t32'),
             ('config', 'E8/fixhost/switch_lafb_CI/intruder/t32'),
             ('m4_consistency', 'E6m4/fixhost/switch_lafpc_CI/txbench_rw8_F3'),
+            # planned in E2's summary.json, no block: §8.4 cannot be evaluated
+            ('complete', 'E2/fixhost/switch_rndpc/intruder/t32'),
+            ('config', 'E2/fixhost/switch_rndpc/intruder/t32'),
+            ('swdbg_resume_all', 'E2/fixhost/switch_rndpc/intruder/t32'),
+            # every MCATS yada run at 32 threads crashed: no TS to check (§8.10)
+            ('ts_last_committed', 'E7/fixhost/mcats/yada/t32'),
+            ('ts_sampler_cpu', 'E7/fixhost/mcats/yada/t32'),
         })
+        c = {(x['check'], x['subject']): x['detail'] for x in self.checks}
+        self.assertIn('0 of 1 required runs complete; no block in the logs',
+                      c[('complete', 'E2/fixhost/switch_rndpc/intruder/t32')])
+        self.assertIn('not evaluated', c[('swdbg_resume_all', 'E2/fixhost/switch_rndpc/intruder/t32')])
 
     def test_checks_that_pass(self):
         verdicts = collections_counter(self.checks)
         for name in ('config', 'records', 'lat_n_committed', 'lat_nonswitch_WS_zero', 'lat_L_ge_W',
                      'ts_last_committed', 'ts_sampler_cpu', 'pscr', 'txbench_verify', 'txbench_hash',
                      'swdbg_resume_all', 'swdbg_lafb_bound', 'runs_jsonl', 'provenance', 'mb_format',
-                     'mb_m1_iqr', 'e8_default', 'bench'):
+                     'mb_m1_iqr', 'e8_default', 'bench', 'planned'):
             self.assertIn(name, verdicts, name)
             self.assertGreater(verdicts[name]['PASS'], 0, name)
 

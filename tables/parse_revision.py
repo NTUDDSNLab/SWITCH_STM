@@ -9,6 +9,13 @@ Usage:
 (results/revision by default): <label>_<threads>.stm or <label>_cmax<N>_<threads>.stm logs,
 rejected/ (CONFIG-mismatched blocks), runs.jsonl, summary.json, meta.json; E5 holds mb.csv.
 
+The planned runs of each <exp>/<host> come from summary.json (rev_run.py writes every run of
+the phase there, also when the phase aborts), or, without it, from experiments.build with
+meta.json's profile, new_default and --threads/--bench. Every planned (tag, bench, threads)
+gets a 'complete' row, and every check a planned configuration requires (e.g. §8.4's SWDBG
+checks, M4) FAILs as 'not evaluated' when no run produced it. A requested experiment without
+a directory is an 'experiment' FAIL.
+
 Written into <csv_dir> (one file each, every requested experiment and host concatenated):
   runs.csv      one row per 'Executing:' block, failed and rejected blocks included (ok, fail_reason)
   failures.csv  per (exp, host, tag, bench, threads): blocks, ok, failed by reason, required runs
@@ -30,7 +37,7 @@ run without the check line), verify_fail, config_mismatch (wrong CONFIG, no CONF
 in rejected/), no_commits (MCATS block without 'Commits:'), unknown_bench, unknown_label.
 
 Exit status: 0 every check PASS; 1 some check FAILs (each FAIL is printed on stderr);
-2 bad arguments or nothing to parse.
+2 bad arguments, or none of the requested experiments has a directory.
 """
 import argparse
 import bisect
@@ -897,6 +904,82 @@ def parse_block(exp, host, logrel, block_no, cmd, text, label, cmax, threads, so
     return row
 
 
+def _argv_overrides(argv):
+    """--threads / --bench of a rev_run.py command line (meta.json argv)."""
+    ap = argparse.ArgumentParser(add_help=False)
+    ap.add_argument('--threads', type=rev_run.parse_threads, default=None)
+    ap.add_argument('--bench', type=str.split, default=None)
+    args, _ = ap.parse_known_args(list(argv or [])[1:])
+    return args.threads, args.bench
+
+
+def load_plan(d, exp, meta, C, hsubj):
+    """Planned runs of one <exp>/<host> directory as [{label, tag, bench, threads, cmax,
+    required}], from summary.json or, without it, from experiments.build; None (and a
+    'planned' FAIL) if neither is available."""
+    path = os.path.join(d, 'summary.json')
+    if os.path.isfile(path):
+        try:
+            with open(path) as f:
+                s = json.load(f)
+            if s.get('experiment') not in (None, exp):
+                raise ValueError(f"experiment {s.get('experiment')!r}, expected {exp!r}")
+            plan = [{'label': r['label'], 'tag': r['tag'], 'bench': r['bench'], 'threads': int(r['threads']),
+                     'cmax': r.get('cmax'), 'required': int(r.get('required', s['required']))}
+                    for r in s['runs']]
+            C.add('planned', hsubj, True, f'{len(plan)} planned runs from summary.json')
+            return plan
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            C.add('planned', hsubj, False, f'summary.json unreadable ({e}); trying experiments.build')
+    if not meta or not meta.get('profile'):
+        C.add('planned', hsubj, False, 'no summary.json and no profile in meta.json: the planned runs '
+              'are unknown, so configurations without any block cannot be detected')
+        return None
+    try:
+        runs = ex.build(exp, meta['profile'], meta.get('new_default') if exp == 'E8' else None)
+        threads, benches = _argv_overrides(meta.get('argv'))
+        runs = rev_run.apply_overrides(runs, threads, benches)
+    except (RuntimeError, ValueError, KeyError, argparse.ArgumentTypeError) as e:
+        C.add('planned', hsubj, False, f'no summary.json, and experiments.build failed: {e}')
+        return None
+    required = meta.get('runs_required') or ex.runs_required(exp, meta['profile'])
+    plan = [{'label': r.label, 'tag': r.tag, 'bench': r.bench, 'threads': r.threads, 'cmax': r.cmax,
+             'required': int(required)} for r in runs]
+    C.add('planned', hsubj, True, f'{len(plan)} planned runs from experiments.build '
+          f'(profile {meta["profile"]}; no summary.json)')
+    return plan
+
+
+def required_checks(exp, host, p):
+    """(check, subject) pairs a planned run must produce (a missing one is 'not evaluated')."""
+    try:
+        policy, _ = ex.parse_label(p['label'])
+    except ValueError:
+        return []
+    tag, bench, extra = p['tag'], p['bench'], EXP_EXTRA[exp]
+    subj = f'{exp}/{host}/{tag}/{bench}/t{p["threads"]}'
+    out = [('config', subj)]
+    if bench.split('_')[0] == 'genome' and p['label'] != 'mcats':
+        out.append(('genome', subj))
+    if bench.startswith('txbench'):
+        out += [('txbench_verify', subj), ('txbench_hash', f'{exp}/{host}/{bench}')]
+    if ex.LAT in extra:
+        out += [('lat_n_committed', subj), ('lat_L_ge_W', subj)]
+        if policy is None and p['label'] != 'mcats':
+            out.append(('lat_nonswitch_WS_zero', subj))
+    if ex.TS in extra:
+        out += [('ts_last_committed', subj), ('ts_sampler_cpu', subj)]
+    if ex.MP in extra:
+        out.append(('pscr', subj))
+    if ex.SWDBG in extra and policy and revlib.POLICY_IDS[policy] >= 4 and bench in ('intruder', 'yada'):
+        out.append(('swdbg_resume_all', subj))
+    if ex.SWDBG in extra and policy == 'lafb':
+        out.append(('swdbg_lafb_bound', subj))
+    if exp == 'E6m4' and policy is not None:
+        out.append(('m4_consistency', f'E6m4/{host}/{tag}/{bench}'))
+    return out
+
+
 def parse_dir(results, exp, host, P, mb_override=None):
     d = os.path.join(results, exp, host)
     meta = read_meta(d)
@@ -974,17 +1057,26 @@ def parse_dir(results, exp, host, P, mb_override=None):
     for b, hs in hashes.items():
         C.add('txbench_hash', f'{hsubj}/{b}', len(hs) == 1,
               f'{len(hs)} different access_hash values: {sorted(hs)}' if len(hs) != 1 else next(iter(hs)))
-    # completeness against meta.json's runs_required
+    # completeness: every planned (tag, bench, threads), with or without blocks, and every
+    # group found in the logs (against meta.json's runs_required if it is not in the plan)
+    plan = load_plan(d, exp, meta, C, hsubj)
     required = meta.get('runs_required') if meta else None
     groups = collections.defaultdict(list)
     for r in runs_here:
         groups[(r['tag'], r['bench'], r['threads'])].append(r)
-    for (tag, bench, threads), rs in groups.items():
+    planned = collections.OrderedDict(((p['tag'], p['bench'], p['threads']), p) for p in plan or [])
+    for key in list(planned) + [k for k in groups if k not in planned]:
+        tag, bench, threads = key
+        rs = groups.get(key, [])
+        req = planned[key]['required'] if key in planned else required
+        if req is None:
+            continue
         n_ok = sum(1 for r in rs if r['ok'])
-        if required is not None:
-            C.add('complete', f'{hsubj}/{tag}/{bench}/t{threads}', n_ok >= required,
-                  f'{n_ok} of {required} required runs complete' +
-                  (f' ({len(rs) - n_ok} failed)' if len(rs) > n_ok else ''))
+        C.add('complete', f'{hsubj}/{tag}/{bench}/t{threads}', n_ok >= req,
+              f'{n_ok} of {req} required runs complete' +
+              (f' ({len(rs) - n_ok} failed)' if len(rs) > n_ok else '') +
+              ('; no block in the logs' if not rs else '') +
+              ('; not in the plan' if plan is not None and key not in planned else ''))
     check_runs_jsonl(d, hsubj, runs_here, C)
     if exp == 'E8':
         default = meta.get('new_default') if meta else None
@@ -992,7 +1084,13 @@ def parse_dir(results, exp, host, P, mb_override=None):
         C.add('e8_default', hsubj, default is not None and tags == [default],
               f'meta.json new_default={default!r}, switch labels in the logs: {tags}')
     if exp == 'E6m4':
-        m4_check(results, host, runs_here, P, mb_override)
+        m4_check(results, host, runs_here, P, mb_override, plan)
+    # checks a planned configuration requires but no run of it produced
+    for p in plan or []:
+        for check, subj in required_checks(exp, host, p):
+            if (check, subj) not in C.res:
+                C.add(check, subj, False, 'not evaluated: no run of this planned configuration '
+                      'produced what the check needs')
 
 
 def check_runs_jsonl(d, hsubj, runs_here, C):
@@ -1027,7 +1125,7 @@ def check_runs_jsonl(d, hsubj, runs_here, C):
                   f'{r["run_id"]}: bench {r["bench"]!r} but runs.jsonl says {sorted(names)}')
 
 
-def m4_check(results, host, runs, P, mb_override=None):
+def m4_check(results, host, runs, P, mb_override=None, plan=None):
     """Ruling R18: per switch label and R+W, Δ_meas = (median switch time − median suicide
     time) / median switch 'aborted:' count (thread.c's TM_STATISTICS3 total over the run;
     at 1 thread with -F k it is k × tasks), against Δ_pred from E5's mb.csv."""
@@ -1044,13 +1142,16 @@ def m4_check(results, host, runs, P, mb_override=None):
     by = collections.defaultdict(list)
     for r in ok:
         by[(r['tag'], r['bench'])].append(r)
-    switch_tags = sorted({r['tag'] for r in runs if r['tag'] != 'suicide'})
-    benches = sorted({r['bench'] for r in runs if r['bench'].startswith('txbench')},
+    # planned and found configurations alike: a planned switch label or R+W without runs FAILs
+    info = {p['tag']: (p['label'], p['cmax']) for p in plan or []}
+    info.update({r['tag']: (r['label'], r['cmax']) for r in runs})
+    switch_tags = sorted(t for t in info if t != 'suicide')
+    benches = sorted({b for b in [p['bench'] for p in plan or []] + [r['bench'] for r in runs]
+                      if b.startswith('txbench')},
                      key=lambda b: int(re.search(r'rw(\d+)', b).group(1)))
     sizes = {}
     for tag in switch_tags:
-        label = next(r['label'] for r in runs if r['tag'] == tag)
-        cmax = next(r['cmax'] for r in runs if r['tag'] == tag)
+        label, cmax = info[tag]
         policy, _ = ex.parse_label(label)
         if policy is None:
             C.add('m4_consistency', f'E6m4/{host}/{tag}', False, 'not a switch label')
@@ -1117,12 +1218,19 @@ def failures(runs, P):
 
 
 def parse(results, exps, hosts=None, mb_override=None):
+    """Parse every requested experiment; one 'experiment' FAIL per requested experiment (or
+    requested host) without a directory."""
     P = Parsed()
     for exp in exps:
-        for d in sorted(glob.glob(os.path.join(results, exp, '*'))):
-            host = os.path.basename(d)
-            if not os.path.isdir(d) or (hosts and host not in hosts):
-                continue
+        found = [os.path.basename(d) for d in sorted(glob.glob(os.path.join(results, exp, '*')))
+                 if os.path.isdir(d) and (not hosts or os.path.basename(d) in hosts)]
+        if not found:
+            P.checks.add('experiment', exp, False, f'no {os.path.join(results, exp)}/<host>/ directory'
+                         + (f' for host {" ".join(hosts)}' if hosts else ''))
+        for h in hosts or []:
+            if found and h not in found:
+                P.checks.add('experiment', f'{exp}/{h}', False, f'no {os.path.join(results, exp, h)}/')
+        for host in found:
             parse_dir(results, exp, host, P, mb_override)
     return P
 
@@ -1162,12 +1270,14 @@ def main(argv=None):
         print(f'nothing to parse: no {"/".join(exps)}/<host>/ directory under {args.results_dir}',
               file=sys.stderr)
         return 2
-    P = parse(args.results_dir, present, args.host, args.mb)
+    P = parse(args.results_dir, exps, args.host, args.mb)
     checks = write_all(P, args.out)
     reasons = collections.Counter(r['fail_reason'] for r in P.runs if not r['ok'])
     n_ok = sum(1 for r in P.runs if r['ok'])
+    missing = [e for e in exps if e not in present]
     print(f'parsed {len(P.runs)} blocks of {" ".join(present)}: {n_ok} ok, {len(P.runs) - n_ok} failed'
-          + (' (' + ', '.join(f'{k} {v}' for k, v in sorted(reasons.items())) + ')' if reasons else ''))
+          + (' (' + ', '.join(f'{k} {v}' for k, v in sorted(reasons.items())) + ')' if reasons else '')
+          + (f'; no directory for {" ".join(missing)}' if missing else ''))
     fails = [c for c in checks if c['verdict'] == 'FAIL']
     print(f'checks: {len(checks) - len(fails)} PASS, {len(fails)} FAIL; CSVs in {args.out}')
     for c in fails:

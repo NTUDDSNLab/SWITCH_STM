@@ -1,0 +1,86 @@
+{
+ "experiment": "E3",
+ "host": "fixhost",
+ "updated": "2026-11-30T12:00:00+0800",
+ "required": 1,
+ "runs": [
+  {
+   "label": "suicide",
+   "tag": "suicide",
+   "bench": "intruder",
+   "threads": 32,
+   "cmax": 5,
+   "extra": [
+    "STM_LATENCY_PROFILE"
+   ],
+   "cmd": "./intruder/intruder -a10 -l128 -n262144 -s1 -t 32",
+   "log": "suicide_32.stm",
+   "required": 1,
+   "complete": 1,
+   "failed": 0,
+   "failures": {},
+   "rejected_config_mismatch": 0,
+   "skipped_after_timeouts": false
+  },
+  {
+   "label": "suicide",
+   "tag": "suicide",
+   "bench": "yada",
+   "threads": 32,
+   "cmax": 5,
+   "extra": [
+    "STM_LATENCY_PROFILE"
+   ],
+   "cmd": "./yada/yada -a15 -i yada/inputs/ttimeu1000000.2 -t 32",
+   "log": "suicide_32.stm",
+   "required": 1,
+   "complete": 1,
+   "failed": 0,
+   "failures": {},
+   "rejected_config_mismatch": 0,
+   "skipped_after_timeouts": false
+  },
+  {
+   "label": "switch_lafpc_CI",
+   "tag": "switch_lafpc_CI",
+   "bench": "intruder",
+   "threads": 32,
+   "cmax": 5,
+   "extra": [
+    "STM_LATENCY_PROFILE"
+   ],
+   "cmd": "./intruder/intruder -a10 -l128 -n262144 -s1 -t 32",
+   "log": "switch_lafpc_CI_32.stm",
+   "required": 1,
+   "complete": 1,
+   "failed": 0,
+   "failures": {},
+   "rejected_config_mismatch": 0,
+   "skipped_after_timeouts": false
+  },
+  {
+   "label": "switch_lafpc_CI",
+   "tag": "switch_lafpc_CI",
+   "bench": "yada",
+   "threads": 32,
+   "cmax": 5,
+   "extra": [
+    "STM_LATENCY_PROFILE"
+   ],
+   "cmd": "./yada/yada -a15 -i yada/inputs/ttimeu1000000.2 -t 32",
+   "log": "switch_lafpc_CI_32.stm",
+   "required": 1,
+   "complete": 1,
+   "failed": 0,
+   "failures": {},
+   "rejected_config_mismatch": 0,
+   "skipped_after_timeouts": false
+  }
+ ],
+ "totals": {
+  "runs": 4,
+  "complete": 4,
+  "failed": 0,
+  "shortfall": 0
+ }
+}

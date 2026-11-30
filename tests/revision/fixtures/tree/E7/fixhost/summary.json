@@ -1,0 +1,178 @@
+{
+ "experiment": "E7",
+ "host": "fixhost",
+ "updated": "2026-11-30T12:00:00+0800",
+ "required": 1,
+ "runs": [
+  {
+   "label": "mcats",
+   "tag": "mcats",
+   "bench": "intruder",
+   "threads": 1,
+   "cmax": 5,
+   "extra": [
+    "STM_THROUGHPUT_SAMPLE"
+   ],
+   "cmd": "/opt/stmMCATS/stamp/intruder/intruder -a10 -l128 -n262144 -s1 -t1",
+   "log": "mcats_1.stm",
+   "required": 1,
+   "complete": 1,
+   "failed": 0,
+   "failures": {},
+   "rejected_config_mismatch": 0,
+   "skipped_after_timeouts": false
+  },
+  {
+   "label": "mcats",
+   "tag": "mcats",
+   "bench": "yada",
+   "threads": 1,
+   "cmax": 5,
+   "extra": [
+    "STM_THROUGHPUT_SAMPLE"
+   ],
+   "cmd": "/opt/stmMCATS/stamp/yada/yada -a15 -i /opt/stmMCATS/stamp/yada/inputs/ttimeu1000000.2 -t1",
+   "log": "mcats_1.stm",
+   "required": 1,
+   "complete": 1,
+   "failed": 0,
+   "failures": {},
+   "rejected_config_mismatch": 0,
+   "skipped_after_timeouts": false
+  },
+  {
+   "label": "mcats",
+   "tag": "mcats",
+   "bench": "intruder",
+   "threads": 2,
+   "cmax": 5,
+   "extra": [
+    "STM_THROUGHPUT_SAMPLE"
+   ],
+   "cmd": "/opt/stmMCATS/stamp/intruder/intruder -a10 -l128 -n262144 -s1 -t2",
+   "log": "mcats_2.stm",
+   "required": 1,
+   "complete": 1,
+   "failed": 0,
+   "failures": {},
+   "rejected_config_mismatch": 0,
+   "skipped_after_timeouts": false
+  },
+  {
+   "label": "mcats",
+   "tag": "mcats",
+   "bench": "yada",
+   "threads": 2,
+   "cmax": 5,
+   "extra": [
+    "STM_THROUGHPUT_SAMPLE"
+   ],
+   "cmd": "/opt/stmMCATS/stamp/yada/yada -a15 -i /opt/stmMCATS/stamp/yada/inputs/ttimeu1000000.2 -t2",
+   "log": "mcats_2.stm",
+   "required": 1,
+   "complete": 1,
+   "failed": 0,
+   "failures": {},
+   "rejected_config_mismatch": 0,
+   "skipped_after_timeouts": false
+  },
+  {
+   "label": "mcats",
+   "tag": "mcats",
+   "bench": "intruder",
+   "threads": 32,
+   "cmax": 5,
+   "extra": [
+    "STM_THROUGHPUT_SAMPLE"
+   ],
+   "cmd": "/opt/stmMCATS/stamp/intruder/intruder -a10 -l128 -n262144 -s1 -t32",
+   "log": "mcats_32.stm",
+   "required": 1,
+   "complete": 1,
+   "failed": 0,
+   "failures": {},
+   "rejected_config_mismatch": 0,
+   "skipped_after_timeouts": false
+  },
+  {
+   "label": "mcats",
+   "tag": "mcats",
+   "bench": "yada",
+   "threads": 32,
+   "cmax": 5,
+   "extra": [
+    "STM_THROUGHPUT_SAMPLE"
+   ],
+   "cmd": "/opt/stmMCATS/stamp/yada/yada -a15 -i /opt/stmMCATS/stamp/yada/inputs/ttimeu1000000.2 -t32",
+   "log": "mcats_32.stm",
+   "required": 1,
+   "complete": 0,
+   "failed": 1,
+   "failures": {
+    "exit=-11": 1
+   },
+   "rejected_config_mismatch": 0,
+   "skipped_after_timeouts": false
+  },
+  {
+   "label": "mcats",
+   "tag": "mcats",
+   "bench": "intruder_long",
+   "threads": 32,
+   "cmax": 5,
+   "extra": [
+    "STM_THROUGHPUT_SAMPLE"
+   ],
+   "cmd": "/opt/stmMCATS/stamp/intruder/intruder -a10 -l128 -n2097152 -s1 -t32",
+   "log": "mcats_32.stm",
+   "required": 1,
+   "complete": 1,
+   "failed": 0,
+   "failures": {},
+   "rejected_config_mismatch": 0,
+   "skipped_after_timeouts": false
+  },
+  {
+   "label": "suicide",
+   "tag": "suicide",
+   "bench": "intruder_long",
+   "threads": 32,
+   "cmax": 5,
+   "extra": [
+    "STM_THROUGHPUT_SAMPLE"
+   ],
+   "cmd": "./intruder/intruder -a10 -l128 -n2097152 -s1 -t 32",
+   "log": "suicide_32.stm",
+   "required": 1,
+   "complete": 1,
+   "failed": 0,
+   "failures": {},
+   "rejected_config_mismatch": 0,
+   "skipped_after_timeouts": false
+  },
+  {
+   "label": "switch_laf_CI",
+   "tag": "switch_laf_CI",
+   "bench": "intruder_long",
+   "threads": 32,
+   "cmax": 5,
+   "extra": [
+    "STM_THROUGHPUT_SAMPLE"
+   ],
+   "cmd": "./intruder/intruder -a10 -l128 -n2097152 -s1 -t 32",
+   "log": "switch_laf_CI_32.stm",
+   "required": 1,
+   "complete": 1,
+   "failed": 0,
+   "failures": {},
+   "rejected_config_mismatch": 0,
+   "skipped_after_timeouts": false
+  }
+ ],
+ "totals": {
+  "runs": 9,
+  "complete": 8,
+  "failed": 1,
+  "shortfall": 1
+ }
+}

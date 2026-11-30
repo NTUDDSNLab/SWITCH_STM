@@ -14,6 +14,7 @@ Deliberate defects (each one must show up in runs.csv / checks.csv):
 - E8   shrink genome run 2 prints 'Sequence matches gene: no'
 - E8   rejected/switch_lafb_CI_32.stm holds a block built with POLICY=2
 - E6m4 switch_lafpc_CI at R+W=8 is 40% above the R18 prediction (M4 FAIL)
+- E2   summary.json plans switch_rndpc intruder, which has no block (a phase that stopped early)
 """
 import json
 import os
@@ -184,6 +185,8 @@ class Tree:
     def __init__(self, root):
         self.root = root
         self.t = 1796030000.0
+        self.required = {}
+        self.planned = {}       # exp -> {(tag, cmd): summary.json entry}, as rev_run.write_summary
 
     def dir(self, exp):
         d = os.path.join(self.root, exp, HOST)
@@ -197,16 +200,48 @@ class Tree:
                 'profile': 'local', 'runs_required': runs_required, 'yada_fix': 'on', 'timeout_s': 600,
                 'env_CC': None, 'runner': 'scripts/revision/rev_run.py'}
         meta.update(extra)
+        self.required[exp] = runs_required
         with open(os.path.join(self.dir(exp), 'meta.json'), 'w') as f:
             json.dump(meta, f, indent=2)
             f.write('\n')
 
+    def plan(self, exp, label, bench, threads, cmd, cmax=5, extra=()):
+        policy = label.split('_')[1] if label.startswith('switch_') else None
+        tag = f'{label}_cmax{cmax}' if policy and cmax != 5 else label
+        return self.planned.setdefault(exp, {}).setdefault((tag, cmd), {
+            'label': label, 'tag': tag, 'bench': bench, 'threads': threads, 'cmax': cmax,
+            'extra': list(extra), 'cmd': cmd, 'log': f'{tag}_{threads}.stm',
+            'required': self.required[exp], 'complete': 0, 'failed': 0, 'failures': {},
+            'rejected_config_mismatch': 0, 'skipped_after_timeouts': False})
+
+    def summaries(self):
+        for exp, entries in self.planned.items():
+            rows = list(entries.values())
+            req = self.required[exp]
+            summary = {'experiment': exp, 'host': HOST, 'updated': '2026-11-30T12:00:00+0800',
+                       'required': req, 'runs': rows,
+                       'totals': {'runs': len(rows), 'complete': sum(r['complete'] for r in rows),
+                                  'failed': sum(r['failed'] for r in rows),
+                                  'shortfall': sum(max(0, req - r['complete']) for r in rows)}}
+            with open(os.path.join(self.dir(exp), 'summary.json'), 'w') as f:
+                json.dump(summary, f, indent=1)
+                f.write('\n')
+
     def run(self, exp, label, bench, threads, lines, status='ok', cmax=5, extra=(), mcats_cmd=False,
-            cmd=None, rejected=False):
+            cmd=None, rejected=False, complete=True):
         policy = label.split('_')[1] if label.startswith('switch_') else None
         tag = f'{label}_cmax{cmax}' if policy and cmax != 5 else label
         if cmd is None:
             cmd = f'{MCATS_CMD[bench]}{threads}' if mcats_cmd else f'{CMD[bench]} {threads}'
+        entry = self.plan(exp, label, bench, threads, cmd, cmax, extra)
+        if rejected:
+            entry['rejected_config_mismatch'] += 1
+        elif status == 'ok' and complete:
+            entry['complete'] += 1
+        else:
+            entry['failed'] += 1
+            why = status if status != 'ok' else 'genome_mismatch'
+            entry['failures'][why] = entry['failures'].get(why, 0) + 1
         text = f'Executing: {cmd}\n' + ''.join(l + '\n' for l in lines)
         if status != 'ok':
             text += f'RUN_FAILED: {status} cmd={cmd}\n'
@@ -366,7 +401,8 @@ def build(root):
         for k in range(2):
             T.run('E8', label, 'genome', 32,
                   genome(cfg, tg + 0.02 * k, 2500228, 255586,
-                         match='no' if (label == 'shrink' and k == 1) else 'yes'))
+                         match='no' if (label == 'shrink' and k == 1) else 'yes'),
+                  complete=not (label == 'shrink' and k == 1))
             T.run('E8', label, 'intruder', 32, intruder(cfg, ti + 0.1 * k, 23428285, 9067750))
             if label == 'polka' and k == 1:
                 T.run('E8', label, 'yada', 32, [cfg, 'Angle constraint = 15.000000'], status='timeout')
@@ -374,6 +410,10 @@ def build(root):
                 T.run('E8', label, 'yada', 32, yada(cfg, ty + 0.05 * k, 2635989, 1321861))
     T.run('E8', 'switch_lafb_CI', 'intruder', 32,
           intruder(config('switch_lafb_CI', policy=2), 12.5, 23428285, 9067750), rejected=True)
+
+    # E2's phase stopped before switch_rndpc: planned in summary.json, no block in the logs
+    T.plan('E2', 'switch_rndpc', 'intruder', 32, f"{CMD['intruder']} 32", extra=[SWDBG])
+    T.summaries()
 
 
 def main(argv):
