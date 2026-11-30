@@ -181,7 +181,7 @@ What it means:
 | B laf | `-swdbg` | 1/3 (matrix) + 0/3 (follow-up) |
 | A/B maf, A/B rnd | `-swdbg` | 0/12 |
 
-The crash is intermittent, pre-existing (it happens without the debug code), and seen only under laf (5 of 15 laf runs, 0 of 12 maf/rnd runs). Root cause not investigated. It could be a latent STM or memory-reclamation bug that laf's scheduling pattern exposes (start every coroutine, then leave four of them parked mid-abort). Published yada laf results should be checked for failed runs.
+The crash is intermittent and pre-existing (it happens without the debug code). In this matrix it showed only under laf (5 of 15 laf runs, 0 of 12 maf/rnd runs), but Task 12 later reproduced it under rnd and in plain TinySTM as well, root-caused it to a latent ordering bug in STAMP yada's `TMgrowRegion` (not in SwitchSTM or TinySTM: a parked coroutine holding an encroached element only exposes it) and fixed it in `stamp-master/yada/region.c`; see `docs/revision/2026-12-yada-crash.md`. Published yada laf, laf_CI and rnd results should be checked for failed runs.
 
 ## Implications for the author (no action taken)
 

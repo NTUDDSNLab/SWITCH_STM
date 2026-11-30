@@ -10,13 +10,18 @@
 # -DSWITCH_STM and -DCONTENTION_INTENSITY, and no preprocessed output may be empty (exit 2).
 #
 # Usage: scripts/revision/check_old_policies_unchanged.sh [scratch_dir] [master_ref]
-#   scratch_dir: where master-wt/ and the working-tree copy go (default: mktemp -d)
+#   scratch_dir: where master-wt/ and the working-tree copy go (default: mktemp -d, removed on
+#                exit; a given scratch_dir is kept, only its master-wt/, branch/ and pp/ go)
 #   master_ref:  baseline ref (default: master)
 # Prints PASS/FAIL per policy and file, then PASS or FAIL; exits non-zero on FAIL.
 set -u
 
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
-SCRATCH=${1:-$(mktemp -d "${TMPDIR:-/tmp}/check_old_policies.XXXXXX")}
+if [ -n "${1:-}" ]; then
+  SCRATCH=$1; MADE_SCRATCH=0
+else
+  SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/check_old_policies.XXXXXX") || exit 2; MADE_SCRATCH=1
+fi
 REF=${2:-master}
 WT="$SCRATCH/master-wt"
 BR="$SCRATCH/branch"
@@ -26,6 +31,7 @@ cleanup() {
   git -C "$REPO" worktree remove --force "$WT" >/dev/null 2>&1
   git -C "$REPO" worktree prune
   rm -rf "$BR" "$OUT"
+  if [ "$MADE_SCRATCH" = 1 ]; then rm -rf "$SCRATCH"; fi
 }
 trap cleanup EXIT
 
