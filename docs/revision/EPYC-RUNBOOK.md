@@ -30,7 +30,7 @@ Clone both repositories side by side. SwitchSTM uses `--recurse-submodules` for 
 Software:
 
     pip install psutil matplotlib pandas
-    gcc --version        # record it in your notes
+    cc --version; gcc --version; g++ --version   # see "Compiler" below
     which taskset lscpu  # util-linux; E5 and E6m4 pin to one CPU
     nproc                # must print 128 (the runner refuses more threads than CPUs)
     cat /sys/devices/system/clocksource/clocksource0/current_clocksource   # expect tsc
@@ -44,10 +44,23 @@ keeps the latency profile's per-transaction hook cost at the measured 25-30 ns. 
 clocksource makes `STM_LATENCY_PROFILE` (E3) much more intrusive, so check it first.
 
 **Compiler.** The paper's numbers were built with gcc-12; the local validation used gcc 11.4.
-Use the EPYC machine's gcc-12 if it is installed. Either way, record `gcc --version`: every
-`meta.json` stores it (key `gcc`), and the paper should name the compiler that built the data.
-Do not set `CFLAGS`, `CPPFLAGS` or `DEFINES` in the environment, because the runner refuses to
-start when any of them is set.
+Three program names take part in a build: `cc` builds libstm and the microbenchmarks (make's
+builtin `CC`), `gcc` compiles STAMP and `g++` links it (`stamp-master/common/Defines.common.mk`
+sets both, for stmMCATS too). To build everything with gcc-12, put it first in `PATH` under
+all three names:
+
+    mkdir -p ~/parco/toolchain
+    for n in cc gcc; do ln -sf "$(command -v gcc-12)" ~/parco/toolchain/$n; done
+    ln -sf "$(command -v g++-12)" ~/parco/toolchain/g++
+    export PATH=~/parco/toolchain:$PATH          # in every shell that runs a phase, tmux included
+    cc --version; gcc --version; g++ --version   # all three must print 12.x
+
+Do not set `CC`: it reaches libstm and the microbenchmarks but not STAMP, so it gives a build
+made by two compilers. The runner refuses to start when `CC`, `CFLAGS`, `CPPFLAGS` or `DEFINES`
+is set in the environment, and when `cc` and `gcc` are different compilers. A `g++` that differs
+from `gcc` only links, so the runner prints a note and goes on. Every `meta.json` stores the
+three `--version` outputs (keys `cc`, `gcc`, `g++`), and the paper should name the compiler
+that built the data.
 
 The STAMP inputs (`stamp-master/*/inputs`, `stmMCATS/stamp/*/inputs`) are tracked in git, so
 nothing has to be generated. Before each phase, `rev_run.py` checks that every `-i` input file
@@ -55,9 +68,10 @@ exists.
 
 ## 2. Pre-flight checks (about 5 minutes)
 
-    python3 -m unittest discover tests/revision          # 184 tests, all OK
+    python3 -m unittest discover tests/revision          # 195 tests, all OK
     make -C tests/switcher check && make -C tests/lat check && make -C tests/tput check
-    scripts/revision/check_old_policies_unchanged.sh      # spec §8.2: PASS
+    scripts/revision/check_old_policies_unchanged.sh      # spec §8.2: PASS (baseline: origin/master
+                                                          # in this clone, which has no local master)
     git status --short                                    # the three config files must be clean
 
 The three config files are `tinySTM/Makefile`, `stamp-master/common/Makefile.stm` and
