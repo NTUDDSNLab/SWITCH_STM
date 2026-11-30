@@ -27,11 +27,20 @@ def _run(cmd, cwd=None):
         return ''
 
 
-def _git_info(path):
+# stmMCATS tracks its build artefact tinySTM/lib/libstm.a, which every compile.sh rewrites, so
+# its dirty flag would always be true after an MCATS build and hide a real source edit
+# (final review m4, ruling R32: stmMCATS itself is not changed). Used for stmMCATS only.
+MCATS_DIRTY_EXCLUDE = [':(top,exclude)tinySTM/lib/libstm.a']
+
+
+def _git_info(path, exclude=()):
+    """{'hash', 'dirty'} of the git tree at path. exclude: pathspecs (':(top,exclude)<path>')
+    whose changes do not make the tree dirty."""
     if not path or not os.path.exists(path):
         return {'hash': None, 'dirty': None}
     h = _run(['git', 'rev-parse', 'HEAD'], cwd=path)
-    dirty = bool(_run(['git', 'status', '--porcelain', '-uno'], cwd=path))
+    spec = (['--', ':(top)'] + list(exclude)) if exclude else []
+    dirty = bool(_run(['git', 'status', '--porcelain', '-uno'] + spec, cwd=path))
     return {'hash': h or None, 'dirty': dirty}
 
 
@@ -45,7 +54,7 @@ def write_meta(out_dir, argv, extra=None):
         'gcc': _run(['gcc', '--version']),
         'kernel': _run(['uname', '-r']),
         'switchstm': _git_info(REPO_ROOT),
-        'stmMCATS': _git_info(os.path.realpath(os.path.join(REPO_ROOT, 'MCATS'))),
+        'stmMCATS': _git_info(os.path.realpath(os.path.join(REPO_ROOT, 'MCATS')), MCATS_DIRTY_EXCLUDE),
         'date': datetime.datetime.now().astimezone().isoformat(),
         'argv': list(argv),
     }
@@ -106,7 +115,7 @@ def expected_stamp_flags(label, extra):
     or must not (False) for a run label: SWITCH_STM for switch labels, CONTENTION_INTENSITY for
     _CI, EPOCH_GC for policies >= 4 (libstm's coroutine_t layout), SHRINK_ENABLE for shrink, and
     the extra flags. ATS_ENABLE and CM_POLKA have no STAMP line."""
-    cfg = expected_config(label, 5, extra)          # ValueError for unknown labels or flags
+    cfg = expected_config(label, 5, extra)          # ValueError: unknown label; KeyError: unknown flag
     d = {flag: False for flag in STAMP_CHECK_FLAGS}
     d['SWITCH_STM'] = cfg['SWITCH_STM'] == '1'
     d['CONTENTION_INTENSITY'] = cfg['CI'] == '1'

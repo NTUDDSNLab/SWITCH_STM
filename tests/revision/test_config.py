@@ -166,5 +166,63 @@ class ConfigTest(unittest.TestCase):
             stm0, self.read(self.stm), ['SWITCH_STM', 'CONTENTION_INTENSITY'])
 
 
+class GitInfoTest(unittest.TestCase):
+    """Final review m4 (ruling R32): stmMCATS tracks its build artefact tinySTM/lib/libstm.a,
+    which every compile.sh rewrites; its dirty flag in meta.json must ignore that file only."""
+
+    def git(self, *args):
+        import subprocess
+        subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@t', *args], cwd=self.repo,
+                       check=True, capture_output=True)
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='gitinfo_')
+        self.repo = os.path.join(self.tmp, 'stmMCATS')
+        os.makedirs(os.path.join(self.repo, 'tinySTM', 'lib'))
+        os.makedirs(os.path.join(self.repo, 'tinySTM', 'src'))
+        for rel, text in (('tinySTM/lib/libstm.a', 'v1'), ('tinySTM/src/stm.c', 'int x;\n')):
+            with open(os.path.join(self.repo, rel), 'w') as f:
+                f.write(text)
+        self.git('init', '-q')
+        self.git('add', '-A')
+        self.git('commit', '-q', '-m', 'init')
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def write(self, rel, text):
+        with open(os.path.join(self.repo, rel), 'w') as f:
+            f.write(text)
+
+    def test_libstm_a_ignored_for_stmmcats_only(self):
+        ex = revlib.MCATS_DIRTY_EXCLUDE
+        self.assertEqual(revlib._git_info(self.repo, ex)['dirty'], False)
+        self.write('tinySTM/lib/libstm.a', 'v2 (rebuilt by compile.sh)')
+        self.assertEqual(revlib._git_info(self.repo, ex)['dirty'], False)
+        self.assertEqual(revlib._git_info(self.repo)['dirty'], True)       # no exclusion by default
+        self.write('tinySTM/src/stm.c', 'int y;\n')                         # a real source edit
+        self.assertEqual(revlib._git_info(self.repo, ex)['dirty'], True)
+        self.assertTrue(revlib._git_info(self.repo, ex)['hash'])
+
+    def test_write_meta_applies_it_to_stmmcats(self):
+        from unittest import mock
+        top = os.path.join(self.tmp, 'SWITCH_STM')
+        os.makedirs(top)
+        os.symlink(self.repo, os.path.join(top, 'MCATS'))
+        self.write('tinySTM/lib/libstm.a', 'v2')
+        out = os.path.join(self.tmp, 'out')
+        with mock.patch.object(revlib, 'REPO_ROOT', top):
+            path = revlib.write_meta(out, ['x'])
+        import json
+        with open(path) as f:
+            meta = json.load(f)
+        self.assertEqual(meta['stmMCATS']['dirty'], False)
+        self.write('tinySTM/src/stm.c', 'int z;\n')
+        with mock.patch.object(revlib, 'REPO_ROOT', top):
+            path = revlib.write_meta(out, ['x'])
+        with open(path) as f:
+            self.assertEqual(json.load(f)['stmMCATS']['dirty'], True)
+
+
 if __name__ == '__main__':
     unittest.main()
