@@ -5,6 +5,13 @@ import re
 import statistics
 import argparse
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from simulation_function import BENCHMARK_MAP  # noqa: E402
+
+# 'Executing:' command (without the thread count) -> benchmark name. These are the commands
+# simulation_function.run_tests writes, unchanged since the first version of the map.
+_CMD_TO_BENCH = {' '.join(cmd.split()): name for name, cmd in BENCHMARK_MAP.items()}
+
 def parse_filename(filename):
     """
     Parses the filename to extract configuration and threads.
@@ -40,41 +47,18 @@ def parse_filename(filename):
 
 def get_benchmark_name(command_line):
     """
-    Identifies the benchmark name from the execution command line.
-    Handles variants like vacation -n2 (vacation_high).
+    Identifies the benchmark of an 'Executing: <cmd> <threads>' line by exact match of <cmd>
+    against simulation_function.BENCHMARK_MAP (final review m5: the old substring rules swapped
+    low and high for vacation and kmeans). Returns None for a command not in the map.
     """
-    # Example: Executing: ./vacation/vacation -n2 -q90 -u98 -r1048576 -t4194304 -c 8
-    
-    if "vacation" in command_line:
-        if "-n2" in command_line:
-            return "vacation_high"
-        elif "-n4" in command_line:
-            return "vacation_low"
-        else:
-            return "vacation" # Should not happen based on known tests
-            
-    elif "kmeans" in command_line:
-        if "-m40" in command_line:
-            return "kmeans_high"
-        elif "-m15" in command_line:
-            return "kmeans_low"
-        else:
-            return "kmeans"
-            
-    elif "yada" in command_line:
-        return "yada"
-    elif "intruder" in command_line:
-        return "intruder"
-    elif "bayes" in command_line:
-        return "bayes"
-    elif "genome" in command_line:
-        return "genome"
-    elif "labyrinth" in command_line:
-        return "labyrinth"
-    elif "ssca2" in command_line:
-        return "ssca2"
-        
-    return None
+    # Example: Executing: ./vacation/vacation -n2 -q90 -u98 -r1048576 -t4194304 -c 8 -> vacation_low
+    cmd = command_line.strip()
+    if cmd.startswith('Executing:'):
+        cmd = cmd[len('Executing:'):]
+    toks = cmd.split()
+    if toks and toks[-1].isdigit():
+        toks = toks[:-1]
+    return _CMD_TO_BENCH.get(' '.join(toks))
 
 def parse_log_file(filepath):
     """
@@ -104,6 +88,8 @@ def parse_log_file(filepath):
             # New benchmark run starts
             current_benchmark = get_benchmark_name(line)
             current_breakdown = {}
+            if current_benchmark is None:
+                print(f"Warning: {filename}: command not in BENCHMARK_MAP, block skipped: {line}")
         
         elif line == "-----------<< PROFILE >>-----------":
             # Breakdown section follows
