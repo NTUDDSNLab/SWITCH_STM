@@ -12,7 +12,8 @@
 # Usage: scripts/revision/check_old_policies_unchanged.sh [scratch_dir] [master_ref]
 #   scratch_dir: where master-wt/ and the working-tree copy go (default: mktemp -d, removed on
 #                exit; a given scratch_dir is kept, only its master-wt/, branch/ and pp/ go)
-#   master_ref:  baseline ref (default: master)
+#   master_ref:  baseline ref (default: master, or origin/master where there is no local
+#                master branch, as in a 'git clone -b revision/...' of the repository)
 # Prints PASS/FAIL per policy and file, then PASS or FAIL; exits non-zero on FAIL.
 set -u
 
@@ -22,7 +23,13 @@ if [ -n "${1:-}" ]; then
 else
   SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/check_old_policies.XXXXXX") || exit 2; MADE_SCRATCH=1
 fi
-REF=${2:-master}
+if [ -n "${2:-}" ]; then
+  REF=$2
+elif git -C "$REPO" rev-parse --verify --quiet 'master^{commit}' >/dev/null; then
+  REF=master
+else
+  REF=origin/master
+fi
 WT="$SCRATCH/master-wt"
 BR="$SCRATCH/branch"
 OUT="$SCRATCH/pp"
@@ -36,6 +43,7 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir -p "$SCRATCH" "$OUT"
+echo "baseline: $REF ($(git -C "$REPO" rev-parse --short --verify --quiet "$REF^{commit}" || echo unresolved))"
 if ! git -C "$REPO" worktree add --detach "$WT" "$REF" >/dev/null 2>&1; then
   echo "FAIL: cannot create worktree $WT for $REF"
   exit 2
