@@ -2,8 +2,9 @@
 """Run one PARCO revision experiment (spec §6, §7) from the registry in experiments.py.
 
 Usage:
-  rev_run.py <exp> --profile local|epyc [--runs N] [--resume] [--dry-run]
-             [--threads "T ..."] [--bench "B ..."] [--default-policy LABEL] [--out-root DIR]
+  rev_run.py <exp> --profile local|epyc [--runs N] [--resume [--resume-across-commits]]
+             [--dry-run] [--threads "T ..."] [--bench "B ..."] [--default-policy LABEL]
+             [--out-root DIR]
   rev_run.py <exp> [<exp> ...] --profile epyc --estimate [--resume]
 
 Runs are grouped by build configuration (one rebuild each, through simulation_function's
@@ -16,8 +17,13 @@ the phase. A complete run is a block with the program's time line, no RUN_FAILED
 built-in check where there is one (txbench verify: PASS, genome not 'Sequence matches gene: no',
 MCATS 'Commits:'). --resume counts complete runs per (label, bench, threads) and runs only the
 shortfall; without --resume the phase refuses to start if it already has results.
+Existing results count only if meta.json says runner=scripts/revision/rev_run.py; anything else
+(e.g. logs from simulation.py or an earlier task) is refused, with or without --resume. --resume
+also refuses a directory last written at another SwitchSTM commit unless
+--resume-across-commits is given (a phase with nothing left to run is not refused for that).
 Also written: meta.json (+ meta_history.jsonl), runs.jsonl (one record per execution, with
-wall time), summary.json (complete and failed blocks per run), build/<label>.log.
+wall time, status and the SwitchSTM commit), summary.json (complete and failed blocks per
+run), build/<label>.log.
 
 --threads replaces the thread count of every run (duplicates dropped); --bench keeps only the
 named benchmarks. The three config files (tinySTM/Makefile, stamp-master/common/Makefile.stm,
@@ -59,6 +65,7 @@ ALLOWED_DIRTY = {'tinySTM/include/param.h'}
 ENV_FLAGS = ('CFLAGS', 'CPPFLAGS', 'DEFINES')
 TIMEOUT = 600
 REBUILD_S = 60.0
+RUNNER = 'scripts/revision/rev_run.py'   # meta.json 'runner': marks a directory this script owns
 MAX_CONSEC_TIMEOUTS = 3
 
 RC_OK, RC_REFUSED, RC_FAILED_RUNS, RC_ABORTED, RC_INTERRUPTED = 0, 2, 3, 4, 130
@@ -165,6 +172,47 @@ def git_changed_config_files():
     p = subprocess.run(['git', 'status', '--porcelain', '--'] + CONFIG_FILES,
                        cwd=REPO_ROOT, capture_output=True, text=True)
     return [l[3:].strip() for l in p.stdout.splitlines() if len(l) > 3]
+
+
+def git_head():
+    p = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=REPO_ROOT, capture_output=True, text=True)
+    return p.stdout.strip() or None
+
+
+def read_meta(out_dir):
+    try:
+        with open(os.path.join(out_dir, 'meta.json')) as f:
+            meta = json.load(f)
+        return meta if isinstance(meta, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def resume_problem(out_dir, resume, has_results, has_work, across_commits, head):
+    """Why existing results in out_dir must not be continued, or None.
+    - Results not written by this runner (meta.json missing or without runner=RUNNER, e.g.
+      Task 2's E2 logs) are never counted, with or without --resume.
+    - Without --resume, the runner's own results are not appended to.
+    - With --resume, a directory last written at another SwitchSTM commit is refused unless
+      --resume-across-commits, because new runs would mix two commits in one directory. A phase
+      with nothing left to run writes nothing new, so it is not refused for that."""
+    if not has_results:
+        return None
+    meta = read_meta(out_dir)
+    if meta is None or meta.get('runner') != RUNNER:
+        why = 'no meta.json' if meta is None else f"meta.json runner is {meta.get('runner')!r}"
+        return (f'{out_dir} has results not written by rev_run.py ({why}). They cannot be counted '
+                'as complete runs; move the directory away and run the phase from scratch.')
+    recorded = (meta.get('switchstm') or {}).get('hash')
+    if not resume:
+        return (f'{out_dir} already has results of this phase (rev_run.py, commit {recorded}); '
+                'pass --resume to run only the shortfall, or move the directory away')
+    if has_work and recorded != head and not across_commits:
+        return (f'{out_dir} was last written at SwitchSTM commit {recorded}, but HEAD is {head}: '
+                'resuming would mix runs of two commits in one directory. Pass '
+                '--resume-across-commits to resume anyway (runs.jsonl records the commit of every '
+                'execution), or move the directory away.')
+    return None
 
 
 def yada_fix_state(stamp_dir=STAMP_DIR):
@@ -367,10 +415,10 @@ def execute(run, out_dir):
 # Phase
 # ---------------------------------------------------------------------------------------
 
-def run_record(run, profile, status, wall, t_start):
+def run_record(run, profile, status, wall, t_start, git_hash=None):
     return {'t_start': round(t_start, 3), 'profile': profile, 'label': run.label, 'tag': run.tag,
             'cmax': run.cmax, 'extra': list(run.extra), 'bench': run.bench, 'threads': run.threads,
-            'cmd': run.full_cmd, 'status': status, 'wall_s': round(wall, 3)}
+            'cmd': run.full_cmd, 'status': status, 'wall_s': round(wall, 3), 'git_hash': git_hash}
 
 
 def _append(path, text):
@@ -449,7 +497,7 @@ def plan(runs, out_dir, required):
 
 def write_meta(out_dir, meta):
     argv, extra = meta
-    path = revlib.write_meta(out_dir, argv, extra)
+    path = revlib.write_meta(out_dir, argv, dict(extra, runner=RUNNER))
     with open(path) as f:
         rec = json.load(f)
     with open(os.path.join(out_dir, 'meta_history.jsonl'), 'a') as f:
@@ -457,15 +505,16 @@ def write_meta(out_dir, meta):
 
 
 def run_phase(exp, runs, out_dir, required, resume, builder, executor, profile='test', meta=None,
-              max_consec_timeouts=MAX_CONSEC_TIMEOUTS, log=print):
+              max_consec_timeouts=MAX_CONSEC_TIMEOUTS, log=print, across_commits=False):
     """Run the shortfall of every Run; return RC_OK or RC_FAILED_RUNS. Raises Refused or
     PhaseAborted. builder(key, runs, out_dir) builds one configuration; executor(run)
-    returns (output, status, wall_s)."""
+    returns (output, status, wall_s). meta = (argv, extra fields) for meta.json."""
     need, done, existing = plan(runs, out_dir, required)
-    if not resume and any(existing.values()):
-        n = sum(1 for v in existing.values() if v)
-        raise Refused(f'{out_dir} already has results for {n} of {len(runs)} runs; pass --resume '
-                      'to run only the shortfall, or move the directory away')
+    head = git_head()
+    problem = resume_problem(out_dir, resume, any(existing.values()), any(need.values()),
+                             across_commits, head)
+    if problem:
+        raise Refused(problem)
     todo = [r for r in runs if need[r.ident] > 0]
     if not todo:
         if os.path.isdir(out_dir):
@@ -473,8 +522,7 @@ def run_phase(exp, runs, out_dir, required, resume, builder, executor, profile='
         log(f'[{exp}] nothing to do: all {len(runs)} runs have {required} complete repetitions')
         return RC_OK
     os.makedirs(out_dir, exist_ok=True)
-    if meta is not None:
-        write_meta(out_dir, meta)
+    write_meta(out_dir, meta or ([RUNNER], {}))
     groups = ex.configs(todo)
     skipped = set()
     total = sum(need[r.ident] for r in todo)
@@ -498,9 +546,10 @@ def run_phase(exp, runs, out_dir, required, resume, builder, executor, profile='
                         record_block(r, output, status, out_dir)
                     except PhaseAborted:
                         _append(runs_log, json.dumps(run_record(r, profile, 'config_mismatch', wall,
-                                                                t_start)) + '\n')
+                                                                t_start, head)) + '\n')
                         raise
-                    _append(runs_log, json.dumps(run_record(r, profile, status, wall, t_start)) + '\n')
+                    _append(runs_log, json.dumps(run_record(r, profile, status, wall, t_start,
+                                                            head)) + '\n')
                     if status != 'ok':
                         log(f'[{exp}]   FAILED: {status} ({wall:.1f} s)', flush=True)
                     timeouts[r.ident] = timeouts[r.ident] + 1 if status == 'timeout' else 0
@@ -534,11 +583,13 @@ def e5_complete(out_dir):
 
 
 def run_e5(run, out_dir, resume, profile, argv, log=print):
+    head = git_head()
     if e5_complete(out_dir):
-        if resume:
-            log('[E5] nothing to do: mb.csv and meta.json are complete')
-            return RC_OK
-        raise Refused(f'{out_dir} already has E5 results; pass --resume or move the directory away')
+        problem = resume_problem(out_dir, resume, True, False, False, head)
+        if problem:
+            raise Refused(problem)
+        log('[E5] nothing to do: mb.csv and meta.json are complete')
+        return RC_OK
     os.makedirs(out_dir, exist_ok=True)
     meta_path = os.path.join(out_dir, 'meta.json')
     if os.path.exists(meta_path):          # an interrupted run_all.sh must not look complete
@@ -550,13 +601,14 @@ def run_e5(run, out_dir, resume, profile, argv, log=print):
                            cwd=REPO_ROOT, stdout=f, stderr=subprocess.STDOUT)
     status = 'ok' if p.returncode == 0 else f'exit={p.returncode}'
     _append(os.path.join(out_dir, 'runs.jsonl'),
-            json.dumps(run_record(run, profile, status, time.monotonic() - t0, t_start)) + '\n')
+            json.dumps(run_record(run, profile, status, time.monotonic() - t0, t_start, head)) + '\n')
     if p.returncode != 0 or not e5_complete(out_dir):
         log(f'[E5] FAILED: {status}, see {os.path.join(out_dir, "run_all.log")}')
         return RC_FAILED_RUNS
     with open(meta_path) as f:
         meta = json.load(f)
     meta['rev_run'] = {'argv': list(argv), 'profile': profile}
+    meta['runner'] = RUNNER
     with open(meta_path, 'w') as f:
         json.dump(meta, f, indent=2)
     log(f'[E5] {stamp()} done')
@@ -674,8 +726,6 @@ def print_plan(exp, runs, required, out_dir, resume, need, existing, profile, ou
             print(f'  [{n}] {r.full_cmd}  -> {r.log_name}')
     est = estimate_phase(exp, runs, required, out_root, need if resume else None)
     print(f'estimate ({exp}): {format_estimate(est)}')
-    if not resume and any(existing.values()):
-        print(f'NOTE: {out_dir} already has results; a real run needs --resume')
 
 
 def do_experiment(exp, args, argv):
@@ -692,6 +742,9 @@ def do_experiment(exp, args, argv):
         need, done, existing = plan(runs, out_dir, required)
     problems = preflight(runs, args)
     if args.dry_run:
+        problem = resume_problem(out_dir, args.resume, any(existing.values()), any(need.values()),
+                                 args.resume_across_commits, git_head())
+        problems += [problem] if problem else []
         print_plan(exp, runs, required, out_dir, args.resume, need, existing, args.profile, args.out_root)
         for p in problems:
             print(f'WARNING: a real run would refuse to start: {p}')
@@ -708,7 +761,7 @@ def do_experiment(exp, args, argv):
               'build starts from a git checkout of them, and they are restored at the end')
     meta_extra = {'experiment': exp, 'profile': args.profile, 'runs_required': required,
                   'yada_fix': yada_fix_state(), 'timeout_s': TIMEOUT,
-                  'env_CC': os.environ.get('CC'), 'runner': 'scripts/revision/rev_run.py'}
+                  'env_CC': os.environ.get('CC')}
     if exp == 'E8':
         meta_extra['new_default'] = args.default_policy or ex.NEW_DEFAULT
     if any(r.kind == 'mcats' for r in runs):
@@ -717,7 +770,8 @@ def do_experiment(exp, args, argv):
     try:
         return run_phase(exp, runs, out_dir, required, args.resume, builder,
                          lambda r: execute(r, out_dir), profile=args.profile,
-                         meta=(argv, meta_extra), max_consec_timeouts=args.max_consecutive_timeouts)
+                         meta=(argv, meta_extra), max_consec_timeouts=args.max_consecutive_timeouts,
+                         across_commits=args.resume_across_commits)
     finally:
         builder.restore()
 
@@ -734,6 +788,8 @@ def main(argv=None):
     ap.add_argument('--profile', required=True, choices=sorted(ex.THREADS))
     ap.add_argument('--runs', type=int, default=None, help='repetitions per run (default: RUNS / 3 local)')
     ap.add_argument('--resume', action='store_true', help='run only the shortfall of complete runs')
+    ap.add_argument('--resume-across-commits', action='store_true',
+                    help='with --resume, continue a directory last written at another SwitchSTM commit')
     ap.add_argument('--dry-run', action='store_true', help='print the runs and the estimate, touch nothing')
     ap.add_argument('--estimate', action='store_true', help='print only the wall-time estimate per experiment')
     ap.add_argument('--threads', type=parse_threads, default=None, help='replace every run\'s thread count')
@@ -812,4 +868,10 @@ def main(argv=None):
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    try:
+        rc = main()
+        sys.stdout.flush()
+    except BrokenPipeError:            # e.g. '--dry-run | head'; flushed here, not at exit
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        rc = 0
+    sys.exit(rc)

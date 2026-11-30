@@ -12,8 +12,8 @@ Calls made here where spec §6 leaves a detail open (each is in the Task 9 repor
   the configuration the ablation describes (potential-conflict wait plus back-off). M4 uses
   -F3 at 1 thread with S = 2^14, uniform, for suicide, laf_CI and lafpc_CI (policy 2 and 5,
   the two M2 terms Task 10 can use).
-- E7: the MCATS thread sweep covers all 10 STAMP benchmarks at every power of two up to the
-  profile's thread count. Every E7 run has the throughput sampler on, MCATS's and SwitchSTM's
+- E7: the MCATS thread sweep covers all 10 STAMP benchmarks at 1, 2, 4, 8, 16 and the
+  profile's thread count (32 local, 128 EPYC), as spec §6 lists them (R21). Every E7 run has the throughput sampler on, MCATS's and SwitchSTM's
   alike, so the long-input comparison uses the same instrumentation on both sides.
 - The local profile runs a reduced E6 M6 sweep (R+W in {2, 32, 512}, theta in {0, 1.2}).
 """
@@ -67,6 +67,7 @@ E6_ABLATION = [('suicide', DEFAULT_CMAX), ('switch_laf_CI', 1), ('switch_laf_CI'
 E6_M6_CONFIGS = E6_ABLATION + [('switch_rnd_CI', DEFAULT_CMAX)]
 E6_M4_LABELS = ['suicide', 'switch_laf_CI', 'switch_lafpc_CI']
 E7_LONG_LABELS = ['mcats', 'suicide', 'switch_laf_CI']
+E7_SWEEP = [1, 2, 4, 8, 16]      # plus the profile's thread count
 
 TXB_RW = [2, 8, 32, 128, 512]
 TXB_LOG2S = [10, 14, 20]
@@ -270,7 +271,7 @@ def build(exp, profile, default_policy=None):
         return [_run(l, f'txbench_rw{rw}_s{s}_z{z}', T, txbench_cmd(rw, s, z), cmax=c)
                 for l, c in E6_M6_CONFIGS for rw in rws for s in TXB_LOG2S for z in thetas]
     if exp == 'E7':
-        sweep = [1 << i for i in range(T.bit_length()) if (1 << i) <= T]
+        sweep = E7_SWEEP + [T]          # spec §6 E7 literally: 1, 2, 4, 8, 16, then 32 / 128 (R21)
         runs = [_run('mcats', b, t, mcats_cmd(b, False), extra=[TS]) for t in sweep for b in STAMP10]
         return runs + [_long(l, b, T, [TS]) for l in E7_LONG_LABELS for b in LONG_INPUTS]
     if exp == 'E8':

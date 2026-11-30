@@ -139,13 +139,16 @@ class RegistryTest(unittest.TestCase):
         e7 = ex.build('E7', 'epyc')
         sweep = [r for r in e7 if not r.bench.endswith('_long')]
         self.assertEqual(labels(sweep), {'mcats'})
-        self.assertEqual({r.threads for r in sweep}, {1, 2, 4, 8, 16, 32, 64, 128})
+        self.assertEqual({r.threads for r in sweep}, {1, 2, 4, 8, 16, 128})   # spec §6 E7, R21
+        self.assertEqual(len(sweep), 6 * 10)
         self.assertEqual({r.bench for r in sweep}, set(ex.STAMP10))
         long_runs = [r for r in e7 if r.bench.endswith('_long')]
         self.assertEqual(labels(long_runs), {'mcats', 'suicide', 'switch_laf_CI'})
         self.assertEqual({r.threads for r in long_runs}, {128})
         self.assertEqual(len(long_runs), 3 * 3)
-        self.assertEqual({r.threads for r in ex.build('E7', 'local')}, {1, 2, 4, 8, 16, 32})
+        local_sweep = [r for r in ex.build('E7', 'local') if not r.bench.endswith('_long')]
+        self.assertEqual({r.threads for r in local_sweep}, {1, 2, 4, 8, 16, 32})
+        self.assertEqual(len(ex.build('E7', 'epyc')), 6 * 10 + 3 * 3)
 
     def test_cmax_default_everywhere_except_ablation(self):
         for exp in ex.EXPERIMENTS:
@@ -281,6 +284,17 @@ class PhaseTest(unittest.TestCase):
         with open(os.path.join(self.tmp, name)) as f:
             return f.read()
 
+    def meta(self):
+        with open(os.path.join(self.tmp, 'meta.json')) as f:
+            return json.load(f)
+
+    def records(self):
+        return [json.loads(l) for l in self.read('runs.jsonl').splitlines()]
+
+    def phase(self, runs, required, resume, **kw):
+        return rev_run.run_phase('EX', runs, self.tmp, required=required, resume=resume,
+                                 builder=self.builder, executor=self.executor_ok, log=quiet, **kw)
+
     def test_resume_runs_only_the_shortfall_and_counts_failures(self):
         rc = rev_run.run_phase('EX', self.runs, self.tmp, required=2, resume=False,
                                builder=self.builder, executor=self.executor_ok, log=quiet)
@@ -293,6 +307,10 @@ class PhaseTest(unittest.TestCase):
             summary = json.load(f)
         row = next(r for r in summary['runs'] if r['label'] == 'suicide')
         self.assertEqual((row['complete'], row['failed'], row['failures']), (1, 1, {'exit=-11': 1}))
+        # The directory is marked as this runner's, at HEAD; every execution records the commit.
+        self.assertEqual(self.meta()['runner'], rev_run.RUNNER)
+        self.assertEqual(self.meta()['switchstm']['hash'], rev_run.git_head())
+        self.assertEqual({r['git_hash'] for r in self.records()}, {rev_run.git_head()})
         # Resume: only the missing suicide run executes, and only its configuration is built.
         self.builds.clear()
         self.calls.clear()
@@ -311,9 +329,51 @@ class PhaseTest(unittest.TestCase):
     def test_refuses_existing_results_without_resume(self):
         rev_run.run_phase('EX', self.runs[1:], self.tmp, required=1, resume=False,
                           builder=self.builder, executor=self.executor_ok, log=quiet)
-        with self.assertRaises(rev_run.Refused):
+        with self.assertRaises(rev_run.Refused) as cm:
             rev_run.run_phase('EX', self.runs[1:], self.tmp, required=1, resume=False,
                               builder=self.builder, executor=self.executor_ok, log=quiet)
+        self.assertIn('--resume', str(cm.exception))
+
+    def test_resume_refuses_foreign_results(self):
+        # Logs that rev_run.py did not write, e.g. Task 2's E2 logs, whose meta.json has no
+        # 'runner': their blocks must not count as complete runs.
+        with open(os.path.join(self.tmp, 'switch_lafpc_CI_32.stm'), 'w') as f:
+            f.write(block(GENOME, CFG_LAFPC, 'Time = 1.0'))
+        for meta in (None, {'hostname': 'x', 'argv': ['simulation.py', '-switch_lafpc_CI']}):
+            if meta is not None:
+                with open(os.path.join(self.tmp, 'meta.json'), 'w') as f:
+                    json.dump(meta, f)
+            with self.assertRaises(rev_run.Refused) as cm:
+                self.phase(self.runs[1:], 2, resume=True)
+            self.assertIn('not written by rev_run.py', str(cm.exception))
+            with self.assertRaises(rev_run.Refused) as cm:
+                self.phase(self.runs[1:], 2, resume=False)
+            self.assertNotIn('--resume', str(cm.exception))     # do not suggest resuming them
+        self.assertEqual((self.calls, self.builds), ([], []))
+
+    def test_resume_across_commits(self):
+        self.phase(self.runs[1:], 1, resume=False)
+        meta = self.meta()
+        meta['switchstm']['hash'] = 'deadbeef' * 5
+        with open(os.path.join(self.tmp, 'meta.json'), 'w') as f:
+            json.dump(meta, f)
+        with self.assertRaises(rev_run.Refused) as cm:
+            self.phase(self.runs[1:], 2, resume=True)
+        self.assertIn('--resume-across-commits', str(cm.exception))
+        self.assertEqual(self.calls, ['switch_lafpc_CI'])
+        # A complete phase writes nothing new, so it is not refused.
+        self.assertEqual(self.phase(self.runs[1:], 1, resume=True), rev_run.RC_OK)
+        # The explicit override resumes; the new execution records HEAD.
+        self.assertEqual(self.phase(self.runs[1:], 2, resume=True, across_commits=True), rev_run.RC_OK)
+        self.assertEqual(self.calls, ['switch_lafpc_CI'] * 2)
+        self.assertEqual(self.records()[-1]['git_hash'], rev_run.git_head())
+        self.assertEqual(self.meta()['switchstm']['hash'], rev_run.git_head())
+
+    def test_resume_same_commit(self):
+        self.phase(self.runs[1:], 1, resume=False)
+        self.assertEqual(self.phase(self.runs[1:], 2, resume=True), rev_run.RC_OK)
+        self.assertEqual(self.calls, ['switch_lafpc_CI'] * 2)
+        self.assertEqual(len(self.read('meta_history.jsonl').splitlines()), 2)
 
     def test_config_mismatch_aborts_phase(self):
         def wrong(run):
