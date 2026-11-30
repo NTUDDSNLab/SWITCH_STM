@@ -274,7 +274,9 @@ To choose a new default policy from EPYC E1 data, as the local validation did:
     python3 scripts/revision/choose_default.py results/revision/_csv/$H/runs.csv
 
 E8 has already run with the committed `NEW_DEFAULT`, so only change it if the EPYC E1 reverses
-the local choice. If it does, rerun E8 with `--default-policy`.
+the local choice. If it does, rerun E8 with `--default-policy`. If a candidate lacks a benchmark
+(no E1 run of it), the tool prints `NEW_DEFAULT undecided`, names the missing benchmarks and
+exits 1: fill the shortfall with `--resume` first.
 
 ## 9. Pre-existing issues affecting published results
 

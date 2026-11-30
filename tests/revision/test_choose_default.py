@@ -71,6 +71,43 @@ class ChooseDefaultTest(unittest.TestCase):
         rc, _ = self.run_main(e1('switch_lafpc_CI', 1.0))
         self.assertEqual(rc, 2)
 
+    def run_cands(self, rows, cands):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, 'runs.csv')
+            write(p, rows)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+                rc = cd.main([p, '--candidates', cands])
+            return rc, buf.getvalue()
+
+    def test_missing_benchmark_is_undecided(self):
+        # final review m3: lafpc has no bayes/yada runs, so its geomean is NaN. It used to win
+        # min() when listed first (NaN compares false both ways).
+        rows = [r for r in e1('switch_lafpc_CI', 0.5) if r[2] not in ('bayes', 'yada')] + e1('switch_lafb_CI', 1.0)
+        rc, out = self.run_cands(rows, 'switch_lafpc_CI switch_lafb_CI')
+        self.assertNotEqual(rc, 0)
+        self.assertIn('NEW_DEFAULT undecided', out)
+        self.assertIn('switch_lafpc_CI', out.split('NEW_DEFAULT undecided', 1)[1])
+        self.assertIn("['yada', 'bayes']", out.split('NEW_DEFAULT undecided', 1)[1])   # STAMP10 order
+        self.assertNotIn('NEW_DEFAULT = ', out)
+        ranked = out.split('NEW_DEFAULT candidates', 1)[1]
+        self.assertLess(ranked.index('switch_lafb_CI'), ranked.index('switch_lafpc_CI'))   # NaN last
+
+    def test_ranking_puts_nan_last(self):
+        nan = float('nan')
+        res = [(nan, 'a', {}, ['x']), (2.0, 'b', {}, []), (1.0, 'c', {}, [])]
+        self.assertEqual([r[1] for r in cd.ranked(res)], ['c', 'b', 'a'])
+
+    def test_exact_tie_ranks_by_label(self):
+        rows = e1('switch_lafpc_CI', 1.0) + e1('switch_lafb_CI', 1.0)
+        rc, out = self.run_cands(rows, 'switch_lafpc_CI switch_lafb_CI')
+        self.assertEqual(rc, 0)
+        self.assertIn('NEW_DEFAULT = switch_lafb_CI', out)       # (geomean, label): lafb < lafpc
+        self.assertIn('tie', out)
+        rc, out = self.run_cands(rows, 'switch_lafpc_CI switch_lafpc_CI')   # duplicates: no TypeError
+        self.assertEqual(rc, 0)
+        self.assertIn('NEW_DEFAULT = switch_lafpc_CI', out)
+
 
 if __name__ == '__main__':
     unittest.main()
