@@ -29,6 +29,9 @@ typedef struct coroutine {
     int status;
     int abort_count;
     bool unswitchable;
+#if SCHEDULE_POLICY >= 4 || defined(SWITCH_STM_DEBUG_STATS)
+    int bypass;             /* consecutive decisions that passed over this live coroutine */
+#endif /* SCHEDULE_POLICY >= 4 || SWITCH_STM_DEBUG_STATS */
 #ifdef SWITCH_STM_TIME_PROFILE
     struct timespec last_resumed_time;
     unsigned long long acc_time;
@@ -57,6 +60,23 @@ bool coroutine_array_newCo(coroutine_array_t* ca, void (*coro_func)(void), void*
 coroutine_t* coroutine_array_get(coroutine_array_t* ca, int cor_index);
 
 int coroutine_index_get(coroutine_t* c);
+
+#ifdef SWITCH_STM_DEBUG_STATS
+/* ################################################################### *
+ * Switcher debug counters (E2). Per thread, merged into globals at the
+ * end of switcher_run, printed once at exit as one "SWDBG" line.
+ * ################################################################### * */
+extern __thread unsigned long switch_dbg_prechecks, switch_dbg_precheck_hits, switch_dbg_fallbacks;
+extern __thread unsigned long switch_dbg_max_bypass;  /* updated by switcher_note_decision */
+
+void switch_dbg_on_decision(coroutine_array_t *ca, int chosen, int cur);
+
+void switch_dbg_on_destroy(coroutine_array_t *ca);
+
+void switch_dbg_thread_merge(void);
+
+void switch_dbg_print(void);
+#endif /* SWITCH_STM_DEBUG_STATS */
 
 #endif /* SWITCH_STM */
 #ifdef __cplusplus

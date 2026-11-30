@@ -27,6 +27,9 @@ coroutine_array_create(void)
         ca->array[i].gc = 0;
 #endif /* EPOCH_GC */
         ca->array[i].status = -1;
+#if SCHEDULE_POLICY >= 4 || defined(SWITCH_STM_DEBUG_STATS)
+        ca->array[i].bypass = 0;
+#endif /* SCHEDULE_POLICY >= 4 || SWITCH_STM_DEBUG_STATS */
         ca->array[i].coro_arg = NULL;
         ca->array[i].coro_func = NULL;
     }
@@ -103,6 +106,111 @@ int coroutine_index_get(coroutine_t* c)
 {
     return c->index;
 }
+
+#ifdef SWITCH_STM_DEBUG_STATS
+/* ################################################################### *
+ * SWITCHER DEBUG COUNTERS (E2)
+ * ################################################################### * */
+/* Per thread; reset after each merge (switcher_run may run more than once per thread). */
+static __thread unsigned long switch_dbg_resumes[MAX_COR_PER_THREAD];
+static __thread unsigned long switch_dbg_unswitchable_excl;
+__thread unsigned long switch_dbg_max_bypass = 0;
+static __thread unsigned long switch_dbg_destroyed_unfinished;
+__thread unsigned long switch_dbg_prechecks = 0;
+__thread unsigned long switch_dbg_precheck_hits = 0;
+__thread unsigned long switch_dbg_fallbacks = 0;
+
+/* Process-wide totals (max for max_bypass). */
+static unsigned long g_switch_dbg_resumes[MAX_COR_PER_THREAD];
+static unsigned long g_switch_dbg_unswitchable_excl;
+static unsigned long g_switch_dbg_max_bypass;
+static unsigned long g_switch_dbg_destroyed_unfinished;
+static unsigned long g_switch_dbg_prechecks;
+static unsigned long g_switch_dbg_precheck_hits;
+static unsigned long g_switch_dbg_fallbacks;
+
+/* Called right after switcher_note_decision(ca, chosen). max_bypass is updated inside
+ * switcher_note_decision (see the layout note there), not here.
+ * NOTE: this function reads coroutine fields with libstm's coroutine_t layout. When it is
+ * called from STAMP's thread.c built without EPOCH_GC, the inlined switcher_decide saw a
+ * different layout, so unswitchable_excl then reflects the true runtime field values, not
+ * the (misread) values the decision used. */
+void switch_dbg_on_decision(coroutine_array_t *ca, int chosen, int cur)
+{
+    (void)cur;
+    coroutine_t *ch = &ca->array[chosen];
+    /* Count a resume only if the chosen coroutine is live: in the drain phase
+     * rnd/seq may pick a finished coroutine, which is not resumed. */
+    if (ch->co != NULL && ch->co->is_end == 0)
+        switch_dbg_resumes[chosen]++;
+
+    int excl = 0;
+    for (int i = 0; i < MAX_COR_PER_THREAD; i++) {
+        coroutine_t *c = &ca->array[i];
+        if (c->co == NULL || c->co->is_end != 0)
+            continue;
+        /* A live coroutine excluded only because unswitchable == 1: under laf (2) it had
+         * strictly fewer aborts than the chosen one, under maf (3) strictly more.
+         * (The first live coroutine is always eligible, and it can never satisfy the
+         * strict comparison against the chosen one, so it needs no special case.) */
+        if (i != chosen && c->unswitchable == 1) {
+            if ((SCHEDULE_POLICY == 2 && c->abort_count < ch->abort_count) ||
+                (SCHEDULE_POLICY == 3 && c->abort_count > ch->abort_count))
+                excl = 1;
+        }
+    }
+    if (excl)
+        switch_dbg_unswitchable_excl++;
+}
+
+void switch_dbg_on_destroy(coroutine_array_t *ca)
+{
+    for (int i = 0; i < MAX_COR_PER_THREAD; i++) {
+        if (ca->array[i].co != NULL && ca->array[i].co->is_end == 0)
+            switch_dbg_destroyed_unfinished++;
+    }
+}
+
+void switch_dbg_thread_merge(void)
+{
+    for (int i = 0; i < MAX_COR_PER_THREAD; i++) {
+        __atomic_fetch_add(&g_switch_dbg_resumes[i], switch_dbg_resumes[i], __ATOMIC_RELAXED);
+        switch_dbg_resumes[i] = 0;
+    }
+    __atomic_fetch_add(&g_switch_dbg_unswitchable_excl, switch_dbg_unswitchable_excl, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&g_switch_dbg_destroyed_unfinished, switch_dbg_destroyed_unfinished, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&g_switch_dbg_prechecks, switch_dbg_prechecks, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&g_switch_dbg_precheck_hits, switch_dbg_precheck_hits, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&g_switch_dbg_fallbacks, switch_dbg_fallbacks, __ATOMIC_RELAXED);
+    unsigned long cur = __atomic_load_n(&g_switch_dbg_max_bypass, __ATOMIC_RELAXED);
+    while (switch_dbg_max_bypass > cur &&
+           !__atomic_compare_exchange_n(&g_switch_dbg_max_bypass, &cur, switch_dbg_max_bypass,
+                                        false, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+        ;
+    switch_dbg_unswitchable_excl = 0;
+    switch_dbg_max_bypass = 0;
+    switch_dbg_destroyed_unfinished = 0;
+    switch_dbg_prechecks = 0;
+    switch_dbg_precheck_hits = 0;
+    switch_dbg_fallbacks = 0;
+}
+
+void switch_dbg_print(void)
+{
+    printf("SWDBG resumes=");
+    for (int i = 0; i < MAX_COR_PER_THREAD; i++)
+        printf(i ? ",%lu" : "%lu", __atomic_load_n(&g_switch_dbg_resumes[i], __ATOMIC_RELAXED));
+    printf(" unswitchable_excl=%lu max_bypass=%lu destroyed_unfinished=%lu"
+           " prechecks=%lu precheck_hits=%lu fallbacks=%lu\n",
+           __atomic_load_n(&g_switch_dbg_unswitchable_excl, __ATOMIC_RELAXED),
+           __atomic_load_n(&g_switch_dbg_max_bypass, __ATOMIC_RELAXED),
+           __atomic_load_n(&g_switch_dbg_destroyed_unfinished, __ATOMIC_RELAXED),
+           __atomic_load_n(&g_switch_dbg_prechecks, __ATOMIC_RELAXED),
+           __atomic_load_n(&g_switch_dbg_precheck_hits, __ATOMIC_RELAXED),
+           __atomic_load_n(&g_switch_dbg_fallbacks, __ATOMIC_RELAXED));
+    fflush(stdout);
+}
+#endif /* SWITCH_STM_DEBUG_STATS */
 
 
 #endif /* SWITCH_STM */

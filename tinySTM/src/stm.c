@@ -449,6 +449,9 @@ stm_init(void)
 #if defined(SWITCH_STM_TIME_PROFILE) || defined(SWITCH_STM_METRIC_PROFILE)
   atexit(stm_profiling_print_summary);
 #endif
+#if defined(SWITCH_STM) && defined(SWITCH_STM_DEBUG_STATS)
+  atexit(switch_dbg_print);
+#endif /* SWITCH_STM && SWITCH_STM_DEBUG_STATS */
 
 #ifdef CM_POLKA
   if(stm_set_parameter("cm_policy", "polka") == 0) {

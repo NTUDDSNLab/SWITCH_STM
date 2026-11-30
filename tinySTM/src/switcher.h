@@ -132,6 +132,30 @@ switcher_decide(coroutine_array_t* ca, int cur_decision)
    return decision;
 }
 
+#if SCHEDULE_POLICY >= 4 || defined(SWITCH_STM_DEBUG_STATS)
+/* Update per-coroutine bypass counts after a decision: a live coroutine that
+ * was not chosen gets +1, the chosen one is reset to 0. */
+static inline void
+switcher_note_decision(coroutine_array_t* ca, int chosen)
+{
+   for (int i = 0; i < MAX_COR_PER_THREAD; i++) {
+      coroutine_t *c = coroutine_array_get(ca, i);
+      if (i == chosen) {
+         c->bypass = 0;
+      } else if (c->co != NULL && c->co->is_end == 0) {
+         c->bypass++;
+#ifdef SWITCH_STM_DEBUG_STATS
+         /* Tracked here, in the TU that writes bypass: STAMP's thread.c and libstm do not
+          * agree on the coroutine_t layout (EPOCH_GC is defined only for libstm), so
+          * libstm cannot read the bypass field written by an inlined copy in thread.c. */
+         if ((unsigned long)c->bypass > switch_dbg_max_bypass)
+            switch_dbg_max_bypass = (unsigned long)c->bypass;
+#endif /* SWITCH_STM_DEBUG_STATS */
+      }
+   }
+}
+#endif /* SCHEDULE_POLICY >= 4 || SWITCH_STM_DEBUG_STATS */
+
 static inline void
 switcher_run(coroutine_array_t** ca)
 {
@@ -185,7 +209,19 @@ switcher_run(coroutine_array_t** ca)
             if (contention_intensity >= CI_THRESHOLD){ 
          #endif /* !CONTENTION_INTENSITY */
                   /* do switch */
+#if SCHEDULE_POLICY >= 4 || defined(SWITCH_STM_DEBUG_STATS)
+                  {
+                     int sw_cur = coroutine_index_get(cur_cor);
+                     int sw_next = switcher_decide(*ca, sw_cur);
+                     switcher_note_decision(*ca, sw_next);
+#ifdef SWITCH_STM_DEBUG_STATS
+                     switch_dbg_on_decision(*ca, sw_next, sw_cur);
+#endif /* SWITCH_STM_DEBUG_STATS */
+                     cur_cor = coroutine_array_get(*ca, sw_next);
+                  }
+#else
                   cur_cor = coroutine_array_get(*ca, switcher_decide(*ca,coroutine_index_get(cur_cor)));
+#endif /* SCHEDULE_POLICY >= 4 || SWITCH_STM_DEBUG_STATS */
                   #ifdef SWITCH_STM_TIME_PROFILE
                   do_switch_count++;
                   #endif /* SWITCH_STM_TIME_PROFILE */
@@ -222,7 +258,17 @@ switcher_run(coroutine_array_t** ca)
       //choose a cor which is not finished
       while(cur_cor->co->is_end == 1)
       {
+#if SCHEDULE_POLICY >= 4 || defined(SWITCH_STM_DEBUG_STATS)
+         int sw_cur = coroutine_index_get(cur_cor);
+         int sw_next = switcher_decide(*ca, sw_cur);
+         switcher_note_decision(*ca, sw_next);
+#ifdef SWITCH_STM_DEBUG_STATS
+         switch_dbg_on_decision(*ca, sw_next, sw_cur);
+#endif /* SWITCH_STM_DEBUG_STATS */
+         cur_cor = coroutine_array_get(*ca, sw_next);
+#else
          cur_cor = coroutine_array_get(*ca, switcher_decide(*ca,coroutine_index_get(cur_cor)));
+#endif /* SCHEDULE_POLICY >= 4 || SWITCH_STM_DEBUG_STATS */
       }
       #ifdef SWITCH_STM_TIME_PROFILE
       clock_gettime(CLOCK_MONOTONIC, &run_tx_start_time);
@@ -257,6 +303,9 @@ switcher_run(coroutine_array_t** ca)
    #endif /* SWITCH_STM_TIME_PROFILE */  
    //delete the switch_table
    delete_ca:
+#ifdef SWITCH_STM_DEBUG_STATS
+   switch_dbg_on_destroy(*ca);
+#endif /* SWITCH_STM_DEBUG_STATS */
    coroutine_array_delete(*ca);
    
    //caculate the time spent on switch
@@ -268,5 +317,8 @@ switcher_run(coroutine_array_t** ca)
    switch_time_sum = 0; // or unused
    run_tx_time_sum = run_tx_time_sum + run_tx_time_round;
    #endif /* SWITCH_STM_TIME_PROFILE */ 
+#ifdef SWITCH_STM_DEBUG_STATS
+   switch_dbg_thread_merge();
+#endif /* SWITCH_STM_DEBUG_STATS */
 }
 #endif // _SWITCHER_H_
