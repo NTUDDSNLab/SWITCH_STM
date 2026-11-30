@@ -68,7 +68,7 @@ exists.
 
 ## 2. Pre-flight checks (about 5 minutes)
 
-    python3 -m unittest discover tests/revision          # 195 tests, all OK
+    python3 -m unittest discover tests/revision          # 200 tests, all OK
     make -C tests/switcher check && make -C tests/lat check && make -C tests/tput check
     scripts/revision/check_old_policies_unchanged.sh      # spec §8.2: PASS (baseline: origin/master
                                                           # in this clone, which has no local master)
@@ -265,6 +265,8 @@ The parser:
 - writes `runs.csv`, `failures.csv`, `lat.csv`, `ts.csv`, `swdbg.csv`, `pscr.csv`, `mb.csv`,
   `m4.csv`, `meta.csv` and `checks.csv`;
 - prints every FAIL;
+- prints a `NOTE mcats_untuned` line for every benchmark and thread count where complete MCATS
+  runs finished no tuning cycle (`tuning_cycles` = 0 in `runs.csv`); a note is not a FAIL;
 - exits 1 if any check fails.
 
 Treat each FAIL as the local validation did, and expect the M4 rows (`m4_consistency`) to FAIL:
@@ -282,6 +284,17 @@ The figures go to `results/revision/_csv/$H/figures/`:
 
 Pick one with `--fig e8_main_table`, for example. For MCATS calibration, use `settle_s`, the
 start of the final stable stretch, or "never" (ruling R26). Do not use `calib_end_s`.
+
+**MCATS runs that never tune.** `runs.csv` has `tuning_cycles`, the number of tuning cycles an
+MCATS run completed. At 0 its admission limit stayed at `INITIAL_MAX_ADMITTED_TX` (8) for the
+whole run, so the run measured a constant limit of 8 concurrent transactions, not adaptive MCATS.
+Expect this for bayes and labyrinth at 16 and 128 threads: their `mcats_conf.txt`, as stmMCATS
+ships it, has `TX_PER_CYCLE=10`, and MCATS gives each thread `TX_PER_CYCLE / threads` commits per
+cycle in integer arithmetic, which is 0 above 10 threads and is never reached. The author's
+decision is to keep the shipped confs (ruling R30) and to say so in the paper. Other benchmarks
+can also finish no cycle at 128 threads because a cycle needs every thread to take a turn. The
+`e7_mcats` sweep draws a hollow marker where no complete run tuned and writes "k/n untuned"
+where some did not. Details: `docs/revision/2026-12-01-final-report.md` §7.3.
 
 To choose a new default policy from EPYC E1 data, as the local validation did:
 
