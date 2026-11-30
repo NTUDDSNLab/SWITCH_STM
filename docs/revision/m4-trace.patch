@@ -1,0 +1,251 @@
+diff --git a/stamp-master/common/Makefile.stm b/stamp-master/common/Makefile.stm
+index a69233a..7543458 100644
+--- a/stamp-master/common/Makefile.stm
++++ b/stamp-master/common/Makefile.stm
+@@ -10,6 +10,7 @@
+ # ==============================================================================
+ 
+ CFLAGS   += -DSTM -I$(STM)/include -DTM_STATISTICS3
++CFLAGS   += -DM4_TRACE
+ # the following FLAGS is for SWITCH_STM
+ # CFLAGS   += -I$(STM)/libaco -I$(STM)/src -I$(STM)/src/atomic_ops -DSWITCH_STM
+ # CFLAGS   += -DCONTENTION_INTENSITY
+diff --git a/tinySTM/Makefile b/tinySTM/Makefile
+index b43359c..beb3608 100644
+--- a/tinySTM/Makefile
++++ b/tinySTM/Makefile
+@@ -194,6 +194,7 @@ DEFINES += -UUSE_BLOOM_FILTER
+ ########################################################################
+ 
+ DEFINES += -DEPOCH_GC
++DEFINES += -DM4_TRACE
+ # DEFINES += -UEPOCH_GC
+ 
+ ########################################################################
+diff --git a/tinySTM/src/m4trace.h b/tinySTM/src/m4trace.h
+new file mode 100644
+index 0000000..0861ba7
+--- /dev/null
++++ b/tinySTM/src/m4trace.h
+@@ -0,0 +1,17 @@
++/* M4 investigation trace (Task 11, diagnostic only; never on the revision branch).
++ * Per-thread TSC sums of the abort path segments and of transaction executions. */
++#ifndef M4TRACE_H
++#define M4TRACE_H
++#ifdef M4_TRACE
++#include <x86intrin.h>
++enum { M4T_RB_COPY, M4T_RB_DROP, M4T_RB_PREP, M4T_RB_TAIL, M4T_YIELD, M4T_GLUE, M4T_RESUME,
++       M4T_POST, M4T_EXEC_FIRST_ABORT, M4T_EXEC_RETRY_ABORT, M4T_EXEC_FIRST_COMMIT,
++       M4T_EXEC_RETRY_COMMIT, M4T_COMMIT, M4T_N };
++extern __thread unsigned long long m4t_sum[M4T_N], m4t_cnt[M4T_N];
++extern __thread unsigned long long m4t_last, m4t_t4, m4t_tres, m4t_back;
++extern __thread int m4t_mode, m4t_yielding;
++static inline unsigned long long m4t_now(void) { return __rdtsc(); }
++static inline void m4t_add(int k, unsigned long long d) { m4t_sum[k] += d; m4t_cnt[k]++; }
++void m4t_print(void);
++#endif /* M4_TRACE */
++#endif /* M4TRACE_H */
+diff --git a/tinySTM/src/stm.c b/tinySTM/src/stm.c
+index b9939dd..ed1067b 100644
+--- a/tinySTM/src/stm.c
++++ b/tinySTM/src/stm.c
+@@ -529,6 +529,9 @@ _CALLCONV void
+ stm_exit(void)
+ {
+   PRINT_DEBUG("==> stm_exit()\n");
++#ifdef M4_TRACE
++  m4t_print();
++#endif
+ 
+   if (!_tinystm.initialized)
+     return;
+@@ -626,6 +629,36 @@ stm_exit_thread_tx(stm_tx_t *tx)
+ /*
+  * Called by the CURRENT thread to start a transaction.
+  */
++#ifdef M4_TRACE
++__thread unsigned long long m4t_sum[M4T_N], m4t_cnt[M4T_N];
++__thread unsigned long long m4t_last, m4t_t4, m4t_tres, m4t_back;
++__thread int m4t_mode, m4t_yielding;
++void m4t_print(void)
++{
++  static const char *nm[M4T_N] = {"rb_copy", "rb_drop", "rb_prep", "rb_tail", "yield", "glue",
++    "resume", "post", "exec_first_abort", "exec_retry_abort", "exec_first_commit",
++    "exec_retry_commit", "commit"};
++  struct timespec a, b;
++  clock_gettime(CLOCK_MONOTONIC, &a);
++  unsigned long long c0 = __rdtsc();
++  double ns;
++  do {
++    clock_gettime(CLOCK_MONOTONIC, &b);
++    ns = (b.tv_sec - a.tv_sec) * 1e9 + (b.tv_nsec - a.tv_nsec);
++  } while (ns < 1e8);
++  unsigned long long c1 = __rdtsc();
++  unsigned long long best = ~0ULL;
++  for (int i = 0; i < 100000; i++) {
++    unsigned long long x = __rdtsc(), y = __rdtsc();
++    if (y - x < best) best = y - x;
++  }
++  printf("M4TRACE tsc_ghz=%.4f stamp_cyc=%llu", (c1 - c0) / ns, best);
++  for (int k = 0; k < M4T_N; k++)
++    printf(" %s=%llu/%llu", nm[k], m4t_sum[k], m4t_cnt[k]);
++  printf("\n");
++}
++#endif /* M4_TRACE */
++
+ _CALLCONV sigjmp_buf *
+ stm_start(stm_tx_attr_t attr)
+ {
+diff --git a/tinySTM/src/stm_internal.h b/tinySTM/src/stm_internal.h
+index c6e749b..0dab8b9 100644
+--- a/tinySTM/src/stm_internal.h
++++ b/tinySTM/src/stm_internal.h
+@@ -39,6 +39,9 @@ extern __thread bool t_just_switched;
+ #include "utils.h"
+ #include "atomic.h"
+ #include "gc.h"
++#ifdef M4_TRACE
++#include "m4trace.h"
++#endif
+ 
+ #ifdef SHRINK_ENABLE
+ #include <stdio.h>
+@@ -1436,6 +1439,12 @@ stm_rollback(stm_tx_t *tx, unsigned int reason)
+   stm_word_t t;
+ #endif /* CM == CM_MODULAR */
+ 
++#ifdef M4_TRACE
++  unsigned long long m4_t0 = m4t_now(), m4_t;
++  if (m4t_mode == 1) m4t_add(M4T_EXEC_FIRST_ABORT, m4_t0 - m4t_last);
++  else if (m4t_mode == 2) m4t_add(M4T_EXEC_RETRY_ABORT, m4_t0 - m4t_last);
++  m4t_mode = 0;
++#endif
+   PRINT_DEBUG("==> stm_rollback(%p[%lu-%lu])\n", tx, (unsigned long)tx->start, (unsigned long)tx->end);
+ 
+   assert(IS_ACTIVE(tx->status));
+@@ -1518,6 +1527,9 @@ stm_rollback(stm_tx_t *tx, unsigned int reason)
+   }
+ #endif /* SWITCH_STM */
+ 
++#ifdef M4_TRACE
++  m4_t = m4t_now(); m4t_add(M4T_RB_COPY, m4_t - m4_t0); m4_t0 = m4_t;
++#endif
+ #if CM == CM_MODULAR
+   /* Set status to ABORTING */
+   t = tx->status;
+@@ -1548,6 +1560,9 @@ stm_rollback(stm_tx_t *tx, unsigned int reason)
+ #if CM == CM_MODULAR
+  dropped:
+ #endif /* CM == CM_MODULAR */
++#ifdef M4_TRACE
++  m4_t = m4t_now(); m4t_add(M4T_RB_DROP, m4_t - m4_t0); m4_t0 = m4_t;
++#endif
+ 
+ #if CM == CM_MODULAR || defined(TM_STATISTICS)
+   tx->stat_retries++;
+@@ -1690,6 +1705,9 @@ stm_rollback(stm_tx_t *tx, unsigned int reason)
+ 
+   /* Reset field to restart transaction */
+   int_stm_prepare(tx);
++#ifdef M4_TRACE
++  m4_t = m4t_now(); m4t_add(M4T_RB_PREP, m4_t - m4_t0); m4_t0 = m4_t;
++#endif
+ 
+   /* Jump back to transaction start */
+   /* Note: ABI usually requires 0x09 (runInstrumented+restoreLiveVariable) */
+@@ -1729,6 +1747,9 @@ stm_rollback(stm_tx_t *tx, unsigned int reason)
+       cur_cor->acc_time += (unsigned long long)dt_yield;
+     }
+ #endif
++#ifdef M4_TRACE
++    m4_t = m4t_now(); m4t_add(M4T_RB_TAIL, m4_t - m4_t0); m4t_t4 = m4_t; m4t_yielding = 1;
++#endif
+ #ifdef STM_LATENCY_PROFILE
+     stm_lat_yield_enter(tx);
+ #endif /* STM_LATENCY_PROFILE */
+@@ -1736,6 +1757,9 @@ stm_rollback(stm_tx_t *tx, unsigned int reason)
+ #ifdef STM_LATENCY_PROFILE
+     stm_lat_yield_return(tx);
+ #endif /* STM_LATENCY_PROFILE */
++#ifdef M4_TRACE
++    m4_t0 = m4t_now(); m4t_add(M4T_RESUME, m4_t0 - m4t_tres);
++#endif
+ #ifdef SWITCH_STM_TIME_PROFILE
+     if (cur_cor) clock_gettime(CLOCK_MONOTONIC, &cur_cor->last_resumed_time);
+ #endif
+@@ -1743,6 +1767,14 @@ stm_rollback(stm_tx_t *tx, unsigned int reason)
+ 
+ #endif /* SWITCH_STM */
+ 
++#ifdef M4_TRACE
++  m4_t = m4t_now();
++#ifdef SWITCH_STM
++  if (thread_barrier_exist == false) m4t_add(M4T_POST, m4_t - m4_t0); else
++#endif
++  m4t_add(M4T_RB_TAIL, m4_t - m4_t0);
++  m4t_mode = 2; m4t_last = m4t_now();
++#endif
+   LONGJMP(tx->env, reason);
+ }
+ 
+@@ -2127,6 +2159,9 @@ int_stm_start(stm_tx_t *tx, stm_tx_attr_t attr)
+ #endif
+ #endif
+ 
++#ifdef M4_TRACE
++  m4t_mode = 1; m4t_last = m4t_now();
++#endif
+   return &tx->env;
+ }
+ 
+@@ -2142,6 +2177,12 @@ int_stm_commit(stm_tx_t *tx)
+   /* Decrement nesting level */
+   if (unlikely(--tx->nesting > 0))
+     return 1;
++#ifdef M4_TRACE
++  unsigned long long m4_c0 = m4t_now();
++  if (m4t_mode == 1) m4t_add(M4T_EXEC_FIRST_COMMIT, m4_c0 - m4t_last);
++  else if (m4t_mode == 2) m4t_add(M4T_EXEC_RETRY_COMMIT, m4_c0 - m4t_last);
++  m4t_mode = 0;
++#endif
+ 
+   /* Callbacks */
+   if (unlikely(_tinystm.nb_precommit_cb != 0)) {
+@@ -2291,6 +2332,9 @@ int_stm_commit(stm_tx_t *tx)
+   contention_intensity = (ci_alpha * contention_intensity);
+ #endif /* CONTENTION_INTENSITY */
+ #endif /* SWITCH_STM */
++#ifdef M4_TRACE
++  m4t_add(M4T_COMMIT, m4t_now() - m4_c0);
++#endif
+   return 1;
+ }
+ 
+diff --git a/tinySTM/src/switcher.h b/tinySTM/src/switcher.h
+index 92c26f3..09a00c8 100644
+--- a/tinySTM/src/switcher.h
++++ b/tinySTM/src/switcher.h
+@@ -8,6 +8,9 @@
+ #include "param.h"
+ #include "aco.h"
+ #include "thread.h"
++#ifdef M4_TRACE
++#include "m4trace.h"
++#endif
+ 
+ extern __thread struct coroutine * cur_cor;
+ extern __thread struct coroutine_array * cor_array;
+@@ -194,7 +197,13 @@ switcher_run(coroutine_array_t** ca)
+ #ifdef STM_LATENCY_PROFILE
+       switch_resume_seq++;
+ #endif /* STM_LATENCY_PROFILE */
++#ifdef M4_TRACE
++      { unsigned long long m4_n = m4t_now(); if (m4t_back) m4t_add(M4T_GLUE, m4_n - m4t_back); m4t_tres = m4t_now(); }
++#endif
+       aco_resume(cur_cor->co);
++#ifdef M4_TRACE
++      m4t_back = m4t_now(); if (m4t_yielding) { m4t_add(M4T_YIELD, m4t_back - m4t_t4); m4t_yielding = 0; }
++#endif
+       #ifdef SWITCH_STM_TIME_PROFILE  
+       clock_gettime(CLOCK_MONOTONIC, &run_tx_end_time);
+       last_chk = run_tx_end_time;

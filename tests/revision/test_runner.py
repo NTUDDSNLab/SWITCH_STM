@@ -676,8 +676,10 @@ class PinTest(unittest.TestCase):
         self.assertNotIn('grp = [', text)
 
     def test_cpusel_cli_as_run_all_calls_it(self):
+        # the rule itself: a REV_PIN_CPU override in the caller's environment must not leak in
+        env = {k: v for k, v in os.environ.items() if k not in ('REV_PIN_CPU', 'REV_PIN_CPU2')}
         p = subprocess.run([sys.executable, os.path.join(ROOT, 'scripts', 'revision', 'cpusel.py')],
-                           input=LSCPU_HYBRID, capture_output=True, text=True)
+                           input=LSCPU_HYBRID, capture_output=True, text=True, env=env)
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(p.stdout, '4 6\n')
 

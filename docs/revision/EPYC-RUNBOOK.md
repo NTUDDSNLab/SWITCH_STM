@@ -1,0 +1,275 @@
+# EPYC runbook: PARCO revision experiments (128 threads)
+
+This runbook produces the paper's numbers on the EPYC 7R13, the paper's platform. Everything
+below was validated first on the i9-14900 at 32 threads (`docs/revision/2026-12-local-validation.md`).
+The design is in `docs/superpowers/specs/2026-11-30-parco-revision-experiments-design.md`.
+
+Run commands from the SwitchSTM checkout unless a step says otherwise. `<host>` is the EPYC
+machine's `hostname`. Every result goes to `results/revision/<experiment>/<host>/`. That
+directory is git-ignored, so never commit it.
+
+## 0. Before you leave this machine
+
+Both revision branches exist only locally, so push them first:
+
+    cd ~/PunchShadow/SWITCH_STM && git push origin revision/parco-experiments
+    cd ~/PunchShadow/stmMCATS   && git push origin revision/parco-experiments
+
+## 1. Set up the EPYC machine
+
+Clone both repositories side by side. SwitchSTM uses `--recurse-submodules` for libaco.
+
+    mkdir -p ~/parco && cd ~/parco
+    git clone --recurse-submodules -b revision/parco-experiments https://github.com/NTUDDSNLab/SWITCH_STM.git
+    git clone --recurse-submodules -b revision/parco-experiments https://github.com/PunchShadow/stmMCATS.git
+    cd SWITCH_STM
+    git submodule update --init --recursive        # tinySTM/libaco
+    ln -s ../stmMCATS MCATS                         # the runner finds MCATS through this symlink
+    git log -1 --format='%H %s'; git -C ../stmMCATS log -1 --format='%H %s'
+
+Software:
+
+    pip install psutil matplotlib pandas
+    gcc --version        # record it in your notes
+    which taskset lscpu  # util-linux; E5 and E6m4 pin to one CPU
+    nproc                # must print 128 (the runner refuses more threads than CPUs)
+    cat /sys/devices/system/clocksource/clocksource0/current_clocksource   # expect tsc
+    uptime; top -b -n1 | head -15   # the machine must be otherwise idle
+
+The experiments time 128 threads on 128 hardware threads, so a single foreign busy process puts
+one benchmark thread on a shared core. The local validation ran next to another user's
+process, which used 100% of one core for its whole duration, and it shows in the noise. Run on
+an idle machine. With a `tsc` clocksource, `clock_gettime` is a vDSO call (about 10 ns), which
+keeps the latency profile's per-transaction hook cost at the measured 25-30 ns. Any other
+clocksource makes `STM_LATENCY_PROFILE` (E3) much more intrusive, so check it first.
+
+**Compiler.** The paper's numbers were built with gcc-12; the local validation used gcc 11.4.
+Use the EPYC machine's gcc-12 if it is installed. Either way, record `gcc --version`: every
+`meta.json` stores it (key `gcc`), and the paper should name the compiler that built the data.
+Do not set `CFLAGS`, `CPPFLAGS` or `DEFINES` in the environment, because the runner refuses to
+start when any of them is set.
+
+The STAMP inputs (`stamp-master/*/inputs`, `stmMCATS/stamp/*/inputs`) are tracked in git, so
+nothing has to be generated. Before each phase, `rev_run.py` checks that every `-i` input file
+exists.
+
+## 2. Pre-flight checks (about 5 minutes)
+
+    python3 -m unittest discover tests/revision          # 147 tests, all OK
+    make -C tests/switcher check && make -C tests/lat check && make -C tests/tput check
+    scripts/revision/check_old_policies_unchanged.sh      # spec §8.2: PASS
+    git status --short                                    # the three config files must be clean
+
+The three config files are `tinySTM/Makefile`, `stamp-master/common/Makefile.stm` and
+`tinySTM/include/param.h`. The runner restores them with `git checkout` before every build and
+at the end of every phase. If an interrupted run leaves them modified, the runner saves their
+diff in the phase directory as `config_diff_before_restore.patch` and then restores them.
+
+## 3. Calibrate the long inputs (before E7)
+
+E7 compares MCATS, suicide and laf_CI on long inputs. The rule (spec §6 E7, rulings R14/R15) is
+that **suicide at 128 threads must run at least 60 s** on every long input. The values in
+`scripts/revision/inputs.py` were measured on the i9 at 32 threads, so check them on EPYC
+**before starting `run_epyc.sh`**. E7 is its third phase, and a commit made after the campaign
+has started forces `--resume-across-commits`.
+
+    python3 scripts/revision/rev_run.py E7 --profile epyc --runs 1 \
+        --bench "intruder_long vacation_high_long genome_long" --out-root results/revision/_calib
+    grep -H -E 'Elapsed time|^Time|Time =' results/revision/_calib/E7/$(hostname)/*_128.stm
+
+This step makes 9 runs: MCATS, suicide and laf_CI, once per long input. Expect up to about
+30 minutes. Read the benchmark's own time line in `suicide_128.stm`:
+
+- intruder prints `Elapsed time`;
+- vacation prints `Time =`;
+- genome prints `Time =`.
+
+If a suicide time is below 60 s, scale that benchmark's input in
+`scripts/revision/inputs.py` (`LONG_INPUTS`) by about `60 / t`, with margin:
+
+- intruder: `-n` (number of flows);
+- vacation_high: `-t` (number of transactions);
+- genome: `-n` (segments), and `-g` (gene length) once `-n` stops helping. Genome's time stops
+  growing once n >> g (see the inputs.py docstring).
+
+Keep MCATS in mind as well. Its time is also in `_calib`. Every run has a 600 s timeout, and
+MCATS's long-input times vary widely between runs. Locally, at 32 threads, MCATS genome_long took
+133 s in one run and **timed out at 600 s** in the next, in an abort storm. vacation_high_long
+took 77–107 s. So keep each MCATS long run under about 300 s in the calibration, and expect
+some MCATS long-input timeouts. The runner records them, and `--resume` retries the shortfall. Then commit, and repeat into a fresh `--out-root` until every suicide time
+is at least 60 s:
+
+    git commit -am "Calibrate LONG_INPUTS on EPYC (suicide@128 >= 60 s)"
+    python3 scripts/revision/rev_run.py E7 --profile epyc --runs 1 \
+        --bench "intruder_long vacation_high_long genome_long" --out-root results/revision/_calib2
+
+Also update the docstring of `inputs.py` with the EPYC times. `_calib*` is not an experiment
+directory, so the parser and the estimate ignore it.
+
+## 4. Dry run and time estimate
+
+    scripts/revision/run_epyc.sh --dry-run | tee epyc_dryrun.txt
+    head -15 epyc_dryrun.txt
+
+The dry run prints the estimated wall time of each phase, then the full command list of every
+phase, and runs nothing. The estimate is the median **local** wall time of each run, ×1.0, plus
+60 s per rebuild. A local 32-thread time stands in for 128 threads, so treat it as an order of
+magnitude.
+
+On EPYC, the dry run also prints `WARNING: a real run would refuse to start` only if something
+is really wrong. On the i9 it prints that warning because 128 threads exceeds 32 CPUs.
+
+The local dry run on 2026-11-30 (`results/revision/_validate/Skysail/run_epyc_dryrun.txt`)
+printed this, using local 32-thread wall times as stand-ins for 128 threads:
+
+| phase | runs × reps | executions | rebuilds | estimate |
+|---|---|---|---|---|
+| E8 | 50 × 20 | 1000 | 5 | 1.3 h |
+| E1 | 140 × 20 | 2800 | 14 | 3.3 h |
+| E7 | 69 × 20 | 1380 | 3 | 5.7 h |
+| E3 | 70 × 5 | 350 | 7 | 0.5 h |
+| E4 | 35 × 5 | 175 | 7 | 0.3 h |
+| E2 | 26 × 5 | 130 | 6 | 0.2 h |
+| E5 | 1 | 1 | 1 | < 0.1 h |
+| E6abl | 40 × 20 | 800 | 4 | 1.0 h |
+| E6m4 | 15 × 5 | 75 | 3 | 0.1 h |
+| E6m6 | 225 × 5 | 1125 | 5 | ≥ 0.4 h (about 1 h) |
+| **total** | | | | **≥ 12.8 h, about 13–14 h** |
+
+- E6m6 is shown as a lower bound because the local run used the reduced grid. 135 of its 225
+  EPYC points have no local data. Locally a txbench point took about 2.8 s per run, which puts
+  the full phase near 1 h.
+- E7 dominates. Its MCATS runs at 1–16 threads take seconds to minutes each, and some of them
+  hit the 600 s timeout locally (bayes at 8 threads, genome_long).
+- The 128-thread times on EPYC will differ. Use the per-phase start/end lines in `epyc.log` to
+  re-estimate after E8 and E1.
+
+If EPYC time is short, cut repetitions per phase, never per configuration. For example:
+
+    python3 scripts/revision/rev_run.py E1 --profile epyc --runs 10
+
+`meta.json` records `runs_required`, and the parser's `complete` check uses it.
+
+## 5. Run
+
+    nohup scripts/revision/run_epyc.sh > epyc.log 2>&1 &
+    tail -f epyc.log                       # phase start/end lines with timestamps
+
+The phase order is E8 E1 E7 E3 E4 E2 E5 E6abl E6m4 E6m6. E8, the main table with
+`experiments.NEW_DEFAULT`, runs first. To follow progress inside a phase:
+
+    tail -3 results/revision/E1/$(hostname)/runs.jsonl
+    python3 -c "import json;print(json.load(open('results/revision/E1/$(hostname)/summary.json'))['totals'])"
+
+Exit codes of a phase:
+
+- **0**: complete.
+- **3**: some runs failed (crash or timeout). The script goes on, and the failures are in
+  `summary.json` and `runs.jsonl`.
+- **2**: refused.
+- **4**: aborted on a build failure or a CONFIG mismatch. The offending block is in
+  `rejected/`.
+- **130**: interrupted.
+
+The script stops on 2, 4 and 130.
+
+Some failures are expected. MCATS yada crashes in about 6% of runs (SIGSEGV in MCATS's own
+`stm_load`, ruling R24), and the parser reports the rate.
+
+E5 and E6m4 pin to one CPU, the first of the max-MAXMHZ group of `lscpu -e`
+(`scripts/revision/cpusel.py`). On EPYC every core has the same MAXMHZ, so that is CPU 0. Keep
+the machine otherwise idle while they run.
+
+If another process might be busy on that core's SMT sibling, pin both phases elsewhere. The
+override must be the same for E5 and E6m4, because §8.9 compares them:
+
+    REV_PIN_CPU=<cpu> REV_PIN_CPU2=<another core> scripts/revision/run_epyc.sh --only E5,E6m4
+
+A busy sibling slows a pinned run by about 1.5×, which was measured locally. `meta.json`
+records `pin_cpu` and `pin_override`.
+
+**Optional, after E6m4: the controlled M4 decomposition (about 15 minutes).** The E6m4 phase
+runs the configurations one after another. `m4_probe.py` measures the same txbench forced-abort
+points interleaved, pinned, with an `-F0` control and cmax 1 next to cmax 5. That separates the
+cost of the switch path from the cost of switching to a *different* coroutine
+(`docs/revision/2026-12-m4-investigation.md`):
+
+    python3 scripts/revision/m4_probe.py --runs 5        # -> results/revision/_m4probe/<host>/probe.csv
+
+## 6. After an interruption, or to fill the failed runs
+
+    nohup scripts/revision/run_epyc.sh --resume > epyc_resume.log 2>&1 &
+    # only some phases:
+    nohup scripts/revision/run_epyc.sh --resume --only E3,E4 > epyc_resume.log 2>&1 &
+
+`--resume` runs only the shortfall of complete runs, and keeps the runs that are already
+complete. It refuses a directory last written at another SwitchSTM commit, for example after
+the step 3 recalibration or any later fix. When the change does not affect that phase, add
+`--resume-across-commits`. When it does, move the phase directory aside, `mv
+results/revision/E7/<host> results/revision/_old/E7-<host>`, and rerun the phase. Never delete
+a results directory.
+
+Do not run two `rev_run.py` or `run_epyc.sh` at once. They rewrite the same config files.
+
+## 7. Copy the results back
+
+On EPYC:
+
+    tar czf parco-epyc-results.tgz results/revision/E{1,2,3,4,5,6abl,6m4,6m6,7,8}/$(hostname) epyc.log epyc_dryrun.txt
+
+Then, on the analysis machine, from the SwitchSTM checkout:
+
+    scp epyc:~/parco/SWITCH_STM/parco-epyc-results.tgz . && tar xzf parco-epyc-results.tgz
+
+Each `<experiment>/<host>/` directory is self-contained. It holds the logs, `meta.json` (host,
+`lscpu`, gcc, kernel, both repositories' commits and dirty flags), `runs.jsonl`, `summary.json`
+and `build/*.log`.
+
+## 8. Parse and plot
+
+    H=<epyc-host>
+    python3 tables/parse_revision.py results/revision --exp all --host $H --out results/revision/_csv/$H
+    python3 plot/plot_revision.py results/revision/_csv/$H --fig all --host $H
+
+The parser:
+
+- writes `runs.csv`, `failures.csv`, `lat.csv`, `ts.csv`, `swdbg.csv`, `pscr.csv`, `mb.csv`,
+  `m4.csv`, `meta.csv` and `checks.csv`;
+- prints every FAIL;
+- exits 1 if any check fails.
+
+Treat each FAIL as the local validation did, and expect the M4 rows (`m4_consistency`) to FAIL:
+see `docs/revision/2026-12-m4-investigation.md`.
+
+The figures go to `results/revision/_csv/$H/figures/`:
+
+- `e8_main_table` is Table 2 (CSV and LaTeX);
+- `e1_policies`;
+- `e3_cdf` and `e3_table`;
+- `e4_timeseries`;
+- `e5_switch_costs`;
+- `e6_heatmap` and `e6_ablation`;
+- `e7_mcats`.
+
+Pick one with `--fig e8_main_table`, for example. For MCATS calibration, use `settle_s`, the
+start of the final stable stretch, or "never" (ruling R26). Do not use `calib_end_s`.
+
+To choose a new default policy from EPYC E1 data, as the local validation did:
+
+    python3 scripts/revision/choose_default.py results/revision/_csv/$H/runs.csv
+
+E8 has already run with the committed `NEW_DEFAULT`, so only change it if the EPYC E1 reverses
+the local choice. If it does, rerun E8 with `--default-policy`.
+
+## 9. Published-data checks (old logs)
+
+These checks concern the logs behind the submitted paper, which are not on the i9.
+
+- `simulation.py -suicide -polka` built polka as CM_SUICIDE. The fix is in Task 13. Check
+  whether the old polka logs carry the warning:
+
+      grep -l "CAN'T SET CM POLICY TO DECIDED" <old-log-dir>/polka_*.stm
+
+  Any file it lists holds suicide numbers labelled polka.
+- The other issues are listed in `docs/revision/2026-12-local-validation.md`, section
+  "Pre-existing issues affecting published results".
