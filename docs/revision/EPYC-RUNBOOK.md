@@ -55,7 +55,7 @@ exists.
 
 ## 2. Pre-flight checks (about 5 minutes)
 
-    python3 -m unittest discover tests/revision          # 147 tests, all OK
+    python3 -m unittest discover tests/revision          # 184 tests, all OK
     make -C tests/switcher check && make -C tests/lat check && make -C tests/tput check
     scripts/revision/check_old_policies_unchanged.sh      # spec §8.2: PASS
     git status --short                                    # the three config files must be clean
