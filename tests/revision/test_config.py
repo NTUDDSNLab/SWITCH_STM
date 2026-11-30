@@ -111,6 +111,33 @@ class ConfigTest(unittest.TestCase):
         self.assertTrue(active(stm, r'CFLAGS\s*\+=\s*-DCONTENTION_INTENSITY'))
         self.assertFalse(active(stm, r'CFLAGS\s*\+=\s*-DSWITCH_STM_DEBUG_STATS'))
 
+    def _assert_only_flag_lines_changed(self, before, after, flags):
+        b, a = before.splitlines(), after.splitlines()
+        self.assertEqual(len(b), len(a))
+        for x, y in zip(b, a):
+            if x != y:
+                self.assertTrue(any(f in x for f in flags), 'unexpected change: %r -> %r' % (x, y))
+
+    def test_toggles_preserve_other_lines(self):
+        self.reset()
+        mk0, stm0 = self.read(self.mk), self.read(self.stm)
+        sf.apply_extra_defines(NEW_FLAGS, self.mk, self.stm)
+        mk1, stm1 = self.read(self.mk), self.read(self.stm)
+        self._assert_only_flag_lines_changed(mk0, mk1, NEW_FLAGS)
+        self._assert_only_flag_lines_changed(stm0, stm1, NEW_FLAGS)
+        for f in NEW_FLAGS:
+            sf.apply_extra_defines([f], self.mk, self.stm)
+        self.reset()
+        self.assertEqual(self.read(self.mk).splitlines(), mk0.splitlines())
+        self.assertEqual(self.read(self.stm).splitlines(), stm0.splitlines())
+        # enable_switch_flags touches only the switch-related lines
+        sf.enable_switch_flags(True, self.mk, self.stm)
+        self._assert_only_flag_lines_changed(
+            mk0, self.read(self.mk),
+            ['SWITCH_STM', 'CONTENTION_INTENSITY', 'CM=CM_SUICIDE', 'CM=CM_MODULAR'])
+        self._assert_only_flag_lines_changed(
+            stm0, self.read(self.stm), ['SWITCH_STM', 'CONTENTION_INTENSITY'])
+
 
 if __name__ == '__main__':
     unittest.main()

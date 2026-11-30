@@ -53,7 +53,7 @@ def _toggle_define(content, flag, on):
     """Line-anchored toggle of the '-D<flag>' / '-U<flag>' pair in tinySTM/Makefile.
     Anchoring avoids prefix collisions (e.g. SWITCH_STM vs SWITCH_STM_DEBUG_STATS)."""
     for d, active in (('D', on), ('U', not on)):
-        pat = r'^(?:#\s*)*DEFINES\s*\+=\s*-' + d + re.escape(flag) + r'[ \t]*$'
+        pat = r'^(?:#[ \t]*)*DEFINES[ \t]*\+=[ \t]*-' + d + re.escape(flag) + r'[ \t]*$'
         new = ('' if active else '# ') + f'DEFINES += -{d}{flag}'
         content, n = re.subn(pat, new, content, flags=re.MULTILINE)
         if n != 1:
@@ -61,7 +61,7 @@ def _toggle_define(content, flag, on):
     return content
 
 def _toggle_stamp_flag(content, flag, on):
-    pat = r'^(?:#\s*)*CFLAGS\s*\+=\s*-D' + re.escape(flag) + r'[ \t]*$'
+    pat = r'^(?:#[ \t]*)*CFLAGS[ \t]*\+=[ \t]*-D' + re.escape(flag) + r'[ \t]*$'
     new = ('' if on else '# ') + f'CFLAGS   += -D{flag}'
     content, n = re.subn(pat, new, content, flags=re.MULTILINE)
     if n != 1:
