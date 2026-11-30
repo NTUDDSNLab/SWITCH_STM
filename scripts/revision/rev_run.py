@@ -297,6 +297,7 @@ def preflight(runs, args):
     if env:
         problems.append('compiler flags in the environment would reach every build: '
                         + ', '.join(env) + ' (unset them)')
+    problems += revlib.compiler_problems()
     # yada's -i is a prefix (.node/.ele/.poly), so a prefix of existing files also counts.
     missing = sorted({p for r in runs for p in input_files(r)
                       if not os.path.exists(p) and not glob.glob(glob.escape(p) + '.*')})
@@ -868,6 +869,9 @@ def do_experiment(exp, args, argv):
     else:
         need, done, existing = plan(runs, out_dir, required)
     problems = preflight(runs, args)
+    link_note = None if exp == 'E5' else revlib.linker_note()     # E5 builds no STAMP binary
+    if link_note:
+        print(f'[{exp}] note: {link_note}')
     if args.dry_run:
         problem = resume_problem(out_dir, args.resume, any(existing.values()), any(need.values()),
                                  args.resume_across_commits, git_head())

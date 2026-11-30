@@ -27,6 +27,54 @@ def _run(cmd, cwd=None):
         return ''
 
 
+# Who compiles what (final review 2, I-4). libstm and the microbenchmarks use make's builtin CC:
+# 'cc', or $CC from the environment. STAMP's Defines.common.mk sets 'CC := gcc' and 'LD := g++',
+# which the environment cannot override. So CC=gcc-12 would build libstm with one compiler and
+# STAMP with another; the supported way to choose a compiler is to put it first in PATH under
+# all three names (docs/revision/EPYC-RUNBOOK.md §1).
+COMPILERS = ('cc', 'gcc', 'g++')
+
+
+def compiler_versions():
+    """{'cc', 'gcc', 'g++'} -> the '--version' output ('' if the program is not found)."""
+    return {c: _run([c, '--version']) for c in COMPILERS}
+
+
+def _compiler_id(version):
+    """The first '--version' line without its first word: gcc prints the name it was called by
+    there ('cc', 'gcc', 'gcc-12', 'g++'), so the rest identifies the compiler behind the name."""
+    first = version.splitlines()[0] if version else ''
+    parts = first.split(None, 1)
+    return parts[1] if len(parts) == 2 else first
+
+
+def compiler_problems():
+    """Reasons why a build would not be made by one known C compiler (rev_run.py refuses)."""
+    problems = []
+    if os.environ.get('CC'):
+        problems.append(f"CC={os.environ['CC']!r} in the environment would change the compiler of "
+                        "libstm and the microbenchmarks but not of STAMP, which always calls 'gcc' "
+                        "(unset it; to choose a compiler, put it first in PATH as cc, gcc and g++)")
+    v = compiler_versions()
+    missing = [c for c in ('cc', 'gcc') if not v[c]]
+    if missing:
+        problems.append('compiler not found: ' + ', '.join(missing))
+    elif _compiler_id(v['cc']) != _compiler_id(v['gcc']):
+        problems.append("'cc' (libstm, microbenchmarks) and 'gcc' (STAMP) are different compilers: "
+                        f"{v['cc'].splitlines()[0]!r} vs {v['gcc'].splitlines()[0]!r}")
+    return problems
+
+
+def linker_note():
+    """A sentence if 'g++', which only links STAMP's C objects, is not the 'gcc' that compiles
+    them; None otherwise. Recorded and reported, not refused."""
+    v = compiler_versions()
+    if v['gcc'] and v['g++'] and _compiler_id(v['gcc']) != _compiler_id(v['g++']):
+        return ("STAMP is compiled by 'gcc' but linked by a different 'g++': "
+                f"{v['gcc'].splitlines()[0]!r} vs {v['g++'].splitlines()[0]!r}")
+    return None
+
+
 # stmMCATS tracks its build artefact tinySTM/lib/libstm.a, which every compile.sh rewrites, so
 # its dirty flag would always be true after an MCATS build and hide a real source edit
 # (final review m4, ruling R32: stmMCATS itself is not changed). Used for stmMCATS only.
@@ -51,7 +99,7 @@ def write_meta(out_dir, argv, extra=None):
     meta = {
         'hostname': socket.gethostname(),
         'lscpu': _run(['lscpu']),
-        'gcc': _run(['gcc', '--version']),
+        **compiler_versions(),          # keys 'cc', 'gcc', 'g++'
         'kernel': _run(['uname', '-r']),
         'switchstm': _git_info(REPO_ROOT),
         'stmMCATS': _git_info(os.path.realpath(os.path.join(REPO_ROOT, 'MCATS')), MCATS_DIRTY_EXCLUDE),

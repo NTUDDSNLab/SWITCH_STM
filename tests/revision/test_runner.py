@@ -788,5 +788,85 @@ class McatsConfTest(unittest.TestCase):
             self.assertEqual(ex.expected_config_for(run)['TX_PER_CYCLE'], tx, bench)
 
 
+class CompilerTest(unittest.TestCase):
+    """Final review 2, I-4. libstm and the microbenchmarks build with make's CC ('cc', or $CC);
+    STAMP compiles with 'gcc' and links with 'g++' (Defines.common.mk). A phase must be built by
+    one compiler, and meta.json must name it."""
+
+    GCC11 = '(Ubuntu 11.4.0-1ubuntu1~22.04) 11.4.0'
+    GCC12 = '(Ubuntu 12.3.0-1ubuntu1~22.04) 12.3.0'
+
+    def toolchain(self, versions, CC=None):
+        """A PATH whose first directory has fake compilers printing the given version lines."""
+        from unittest import mock
+        d = tempfile.mkdtemp(prefix='t_cc_')
+        self.addCleanup(shutil.rmtree, d)
+        for name, line in versions.items():
+            path = os.path.join(d, name)
+            with open(path, 'w') as f:
+                f.write(f"#!/bin/sh\necho '{line}'\necho 'Copyright (C) Free Software Foundation'\n")
+            os.chmod(path, 0o755)
+        env = dict(os.environ, PATH=d + os.pathsep + os.environ['PATH'])
+        env.pop('CC', None)
+        if CC is not None:
+            env['CC'] = CC
+        return mock.patch.dict(os.environ, env, clear=True)
+
+    def same(self, v):
+        return {'cc': 'cc ' + v, 'gcc': 'gcc ' + v, 'g++': 'g++ ' + v}
+
+    def test_one_compiler_under_all_names_is_accepted(self):
+        with self.toolchain(self.same(self.GCC12)):
+            self.assertEqual(rev_run.revlib.compiler_problems(), [])
+            self.assertIsNone(rev_run.revlib.linker_note())
+
+    def test_the_program_name_is_not_part_of_the_identity(self):
+        # a gcc-12 reached through a symlink named 'cc' may still print its own name
+        with self.toolchain({'cc': 'gcc-12 ' + self.GCC12, 'gcc': 'gcc ' + self.GCC12,
+                             'g++': 'g++ ' + self.GCC12}):
+            self.assertEqual(rev_run.revlib.compiler_problems(), [])
+
+    def test_cc_and_gcc_of_different_versions_are_refused(self):
+        v = dict(self.same(self.GCC11), cc='cc ' + self.GCC12)
+        with self.toolchain(v):
+            problems = rev_run.revlib.compiler_problems()
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn('12.3.0', problems[0])
+        self.assertIn('11.4.0', problems[0])
+
+    def test_CC_in_the_environment_is_refused(self):
+        with self.toolchain(self.same(self.GCC11), CC='gcc-12'):
+            problems = rev_run.revlib.compiler_problems()
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("CC='gcc-12'", problems[0])
+
+    def test_a_different_gxx_is_a_note_not_a_refusal(self):
+        # g++ only links STAMP's C objects
+        v = dict(self.same(self.GCC11), **{'g++': 'g++ (Ubuntu 10.5.0-1ubuntu1~22.04) 10.5.0'})
+        with self.toolchain(v):
+            self.assertEqual(rev_run.revlib.compiler_problems(), [])
+            note = rev_run.revlib.linker_note()
+        self.assertIn('10.5.0', note)
+        self.assertIn('11.4.0', note)
+
+    def test_preflight_reports_compiler_problems(self):
+        import argparse
+        with self.toolchain(self.same(self.GCC11), CC='gcc-12'):
+            problems = rev_run.preflight([], argparse.Namespace(allow_oversubscribe=False))
+        self.assertTrue([p for p in problems if "CC='gcc-12'" in p], problems)
+
+    def test_meta_names_every_compiler(self):
+        v = dict(self.same(self.GCC11), cc='cc ' + self.GCC12)
+        out = tempfile.mkdtemp(prefix='t_cc_meta_')
+        self.addCleanup(shutil.rmtree, out)
+        with self.toolchain(v):
+            path = rev_run.revlib.write_meta(out, ['x'])
+        with open(path) as f:
+            meta = json.load(f)
+        self.assertTrue(meta['cc'].startswith('cc ' + self.GCC12), meta['cc'])
+        self.assertTrue(meta['gcc'].startswith('gcc ' + self.GCC11), meta['gcc'])
+        self.assertTrue(meta['g++'].startswith('g++ ' + self.GCC11), meta['g++'])
+
+
 if __name__ == '__main__':
     unittest.main()
