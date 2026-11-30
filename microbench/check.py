@@ -77,9 +77,11 @@ def main():
     h64, h4096 = get('m3', 'check_hot', 64), get('m3', 'check_hot', 4096)
     if h64 and h4096:
         rng('m3 check_hot 4096/64', h4096 / h64, 20, 200)
-    for v in ('check_cold', 'copy_hot', 'copy_cold'):
-        for n in (64, 4096):
+    for v in ('check_hot', 'check_cold', 'copy_hot', 'copy_cold'):
+        for n in (1, 4, 16, 64, 256, 1024, 4096):      # spec §6 E5
             get('m3', v, n)
+    lt('m3 check_hot 1 < 64', get('m3', 'check_hot', 1), h64)
+    lt('m3 copy_hot 1 < 64', get('m3', 'copy_hot', 1), get('m3', 'copy_hot', 64))
     # R6 variants of m2
     for c in sorted({k[2] for k in rows if k[0] == 'm2'}) or [5]:
         for n in range(4):

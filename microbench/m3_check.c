@@ -22,7 +22,9 @@
  *   hot : same arrays every iteration (cache-resident). Lock pointers are consecutive words.
  *   cold: the lock words are at random indices of an 8 MB array of stm_word_t, and a 64 MB
  *         sweep (read-modify-write, one word per cache line) precedes every timed call, so the
- *         sets and locks come from L3/DRAM. Only the call is timed; 2560/N (>= 5) calls per repetition.
+ *         sets and locks come from L3/DRAM. Only the call is timed; 2560/N calls per repetition,
+ *         clamped to [5, 40].
+ * N in {1, 4, 16, 64, 256, 1024, 4096} (spec §6 E5).
  */
 #include "mb_common.h"
 
@@ -157,7 +159,10 @@ static void emit_hot(const char *name, unsigned n, mb_fn fn)
 static void emit_cold(const char *name, unsigned n, void (*op)(void))
 {
     setup(n, 1);
-    int K = 2560 / n > 5 ? 2560 / n : 5; /* more calls per repetition for small N */
+    /* more calls per repetition for small N: 2560/N, at least 5, at most 40 (each call is
+     * preceded by a 64 MB sweep, so N = 1 would otherwise take 2560 sweeps per repetition) */
+    int K = 2560 / (int)n;
+    K = K < 5 ? 5 : (K > 40 ? 40 : K);
     int reps = mb_reps();
     double *s = (double *)malloc(sizeof(double) * reps);
     for (int r = -1; r < reps; r++) { /* r == -1 is a warm-up */
@@ -185,8 +190,9 @@ int main(void)
     wset = (w_entry_t *)aligned_alloc(64, MAXN * sizeof(w_entry_t));
     flush_buf = (unsigned char *)aligned_alloc(4096, FLUSH_BYTES);
     memset(flush_buf, 1, FLUSH_BYTES);
-    static const unsigned ns[] = {64, 256, 1024, 4096};
-    for (unsigned i = 0; i < 4; i++) {
+    /* spec §6 E5: N in {1, 4, 16, 64, 256, 1024, 4096} */
+    static const unsigned ns[] = {1, 4, 16, 64, 256, 1024, 4096};
+    for (unsigned i = 0; i < sizeof ns / sizeof ns[0]; i++) {
         emit_hot("check_hot", ns[i], hot_check);
         emit_cold("check_cold", ns[i], do_check);
         emit_hot("copy_hot", ns[i], hot_copy);

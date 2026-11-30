@@ -37,7 +37,7 @@ and frequency scaling add noise: IQR/median should stay under 10% (spec 8.9).
 | m1 | `signal_self` | `pthread_kill(self, SIGUSR1)`, trivial handler: delivery + sigreturn (PRESTO-style preemption primitive) |
 | m2 | `policy<n>` (n = 0..3), param = cmax | one `switcher_decide()` |
 | m2 | `policy<n>_hit<0\|50\|100>` (n = 4..6), param = cmax | one `switcher_decide()` + `switcher_note_decision()`; `hit` = percentage of the cmax stub conflict flags that are 1 |
-| m3 | `check_hot`, `check_cold` (N) | full no-conflict scan of `pred_r_set` and `pred_w_set`, N entries each (2N lock loads) |
+| m3 | `check_hot`, `check_cold` (N = 1, 4, 16, 64, 256, 1024, 4096) | full no-conflict scan of `pred_r_set` and `pred_w_set`, N entries each (2N lock loads) |
 | m3 | `copy_hot`, `copy_cold` (N) | copy of N write-set entries into `pred_w_set` |
 | m5 | `vsz_kb_threads<t>`, `rss_kb_threads<t>`, param = cmax | **KB** (not ns) added by t threads each building a coroutine array of cmax coroutines; value in the `median_ns`/`iqr_ns` columns, cycles = 0 |
 
