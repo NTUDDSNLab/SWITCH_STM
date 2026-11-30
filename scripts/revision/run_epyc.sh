@@ -2,6 +2,7 @@
 # run_epyc.sh: run every PARCO revision experiment with the EPYC profile (128 threads).
 #
 #   scripts/revision/run_epyc.sh [--dry-run] [--resume] [--only E3,E4] [--default-policy LABEL]
+#        [--resume-across-commits] [--allow-oversubscribe] [--max-consecutive-timeouts N]
 #
 # Phases, in this order (E8, the main table, first): E8 E1 E7 E3 E4 E2 E5 E6abl E6m4 E6m6.
 # First prints the estimated wall time per phase: the median local-profile wall time of each
@@ -12,6 +13,8 @@
 # the shortfall later with --resume); anything else (2 refused, 4 aborted on a build failure
 # or CONFIG mismatch, 130 interrupted) stops the script with that code.
 # --dry-run prints every phase's run list and runs nothing. --resume runs only the shortfall.
+# --resume-across-commits, --allow-oversubscribe and --max-consecutive-timeouts N are passed to
+# every rev_run.py call (see rev_run.py --help).
 set -u
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PHASES=(E8 E1 E7 E3 E4 E2 E5 E6abl E6m4 E6m6)
@@ -24,7 +27,11 @@ while [ $# -gt 0 ]; do
     --resume) OPTS+=(--resume); shift;;
     --only) ONLY="${2:-}"; shift 2 || { echo "--only needs a list, e.g. E3,E4" >&2; exit 2; };;
     --default-policy) OPTS+=(--default-policy "${2:-}"); shift 2 || exit 2;;
-    -h|--help) sed -n '2,14p' "$0"; exit 0;;
+    --resume-across-commits|--allow-oversubscribe) OPTS+=("$1"); shift;;
+    --max-consecutive-timeouts)
+      case "${2:-}" in ''|*[!0-9]*) echo "--max-consecutive-timeouts needs a number" >&2; exit 2;; esac
+      OPTS+=(--max-consecutive-timeouts "$2"); shift 2;;
+    -h|--help) sed -n '2,17p' "$0"; exit 0;;
     *) echo "unknown argument: $1" >&2; exit 2;;
   esac
 done

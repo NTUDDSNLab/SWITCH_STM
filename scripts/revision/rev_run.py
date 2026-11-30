@@ -13,7 +13,10 @@ simulate_*(simulation_times=0), or mcats_run.build for MCATS). Each run's output
 plus 'RUN_FAILED: <status> cmd=<cmd>' after a crash, a non-zero exit or the 600 s timeout).
 After every run the CONFIG: line is compared with the label's expected configuration; a
 mismatch (or a successful run without a CONFIG: line) moves the block to rejected/ and aborts
-the phase. A complete run is a block with the program's time line, no RUN_FAILED, and the
+the phase. CONFIG: comes from libstm; for STAMP, every build's compile lines in build/<tag>.log
+must carry exactly the label's -D flags (SWITCH_STM, CONTENTION_INTENSITY, EPOCH_GC for policies
+>= 4, SHRINK_ENABLE, the instrumentation flags, never SWITCH_STM_TIME_PROFILE), or the phase
+aborts the same way. A complete run is a block with the program's time line, no RUN_FAILED, and the
 built-in check where there is one (txbench verify: PASS, genome not 'Sequence matches gene: no',
 MCATS 'Commits:'). --resume counts complete runs per (label, bench, threads) and runs only the
 shortfall; without --resume the phase refuses to start if it already has results.
@@ -28,7 +31,10 @@ run), build/<label>.log.
 --threads replaces the thread count of every run (duplicates dropped); --bench keeps only the
 named benchmarks. The three config files (tinySTM/Makefile, stamp-master/common/Makefile.stm,
 tinySTM/include/param.h) are restored with 'git checkout' before every build, and when the
-phase ends or is interrupted. After --max-consecutive-timeouts (default 3) timeouts in a row,
+phase ends or is interrupted; if they differ from HEAD before the first restore, their diff is
+saved to config_diff_before_restore.patch in the results directory first. E6m4 (M4) runs
+pinned with 'taskset -c <cpu>' to the CPU microbench/run_all.sh uses (scripts/revision/cpusel.py),
+recorded as pin_cpu in meta.json. After --max-consecutive-timeouts (default 3) timeouts in a row,
 a run's remaining repetitions are skipped for this invocation (summary.json says so).
 
 Exit status: 0 every run complete; 3 the phase finished but runs failed (rerun the shortfall
@@ -44,6 +50,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import signal
 import statistics
 import subprocess
@@ -54,7 +61,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 from scripts.revision import experiments as ex  # noqa: E402
-from scripts.revision import mcats_run, revlib  # noqa: E402
+from scripts.revision import cpusel, mcats_run, revlib  # noqa: E402
 
 REPO_ROOT = ex.REPO_ROOT
 STAMP_DIR = os.path.join(REPO_ROOT, 'stamp-master')
@@ -67,6 +74,7 @@ TIMEOUT = 600
 REBUILD_S = 60.0
 RUNNER = 'scripts/revision/rev_run.py'   # meta.json 'runner': marks a directory this script owns
 MAX_CONSEC_TIMEOUTS = 3
+CONFIG_DIFF_NAME = 'config_diff_before_restore'
 
 RC_OK, RC_REFUSED, RC_FAILED_RUNS, RC_ABORTED, RC_INTERRUPTED = 0, 2, 3, 4, 130
 
@@ -129,6 +137,43 @@ def count_complete_runs(log_text, bench_cmd, expected_cfg=None):
     bench_cmd = bench_cmd.strip()
     return sum(1 for c, t in iter_blocks(log_text)
                if c == bench_cmd and block_status(c, t, expected_cfg) == 'ok')
+
+
+def stamp_compile_lines(log_text):
+    """Token lists of the STAMP compile commands in a build log: compiler invocations with -c
+    and STAMP's -DSTM (libstm's compile lines have no -DSTM; link lines have no -c)."""
+    out = []
+    for line in log_text.splitlines():
+        if '-DSTM' not in line or ' -c ' not in line:
+            continue
+        try:
+            toks = shlex.split(line)
+        except ValueError:
+            toks = line.split()
+        if toks and os.path.basename(toks[0]) in ('gcc', 'g++', 'cc', 'c++') and '-DSTM' in toks \
+                and '-c' in toks:
+            out.append(toks)
+    return out
+
+
+def _source_of(toks):
+    i = toks.index('-c')
+    return toks[i + 1] if i + 1 < len(toks) else '?'
+
+
+def check_stamp_flags(log_text, expected):
+    """Problems with the -D flags of the STAMP compile lines of a build log. expected maps a
+    flag to True (every line must have -D<flag>) or False (no line may have it)."""
+    lines = stamp_compile_lines(log_text)
+    if not lines:
+        return ['no STAMP compile line in the build log']
+    problems = []
+    for flag, want in expected.items():
+        bad = [_source_of(t) for t in lines if (('-D' + flag) in t) != want]
+        if bad:
+            problems.append(f"-D{flag} {'missing from' if want else 'present in'} {len(bad)} of "
+                            f"{len(lines)} STAMP compile lines (e.g. {bad[0]})")
+    return problems
 
 
 def _read(path):
@@ -256,6 +301,16 @@ def preflight(runs, args):
         ncpu = len(os.sched_getaffinity(0))      # honours taskset / cgroup CPU limits
     except AttributeError:
         ncpu = os.cpu_count() or 1
+    if any(r.pinned for r in runs):
+        try:
+            cpu = pin_cpu_for(runs)
+        except (OSError, subprocess.SubprocessError, ValueError, IndexError) as e:
+            problems.append(f'cannot pick the CPU to pin to from lscpu: {e}')
+        else:
+            if not shutil.which('taskset'):
+                problems.append('taskset not found (needed to pin the pinned runs)')
+            elif hasattr(os, 'sched_getaffinity') and cpu not in os.sched_getaffinity(0):
+                problems.append(f'CPU {cpu} (pinned runs) is not in this process\'s CPU set')
     tmax = max((r.threads for r in runs), default=1)
     if tmax > ncpu and not args.allow_oversubscribe:
         problems.append(f'{tmax} threads on a machine with {ncpu} CPUs (wrong --profile? '
@@ -306,6 +361,39 @@ def restore_config_files():
         raise PhaseAborted(f'git checkout of {CONFIG_FILES} failed: {p.stderr.strip()}')
 
 
+def git_config_diff():
+    p = subprocess.run(['git', 'diff', '--'] + CONFIG_FILES, cwd=REPO_ROOT,
+                       capture_output=True, text=True)
+    if p.returncode != 0:
+        raise PhaseAborted(f'git diff of {CONFIG_FILES} failed: {p.stderr.strip()}')
+    return p.stdout
+
+
+def save_config_diff(out_dir, diff, log=print):
+    """Save a non-empty diff of the config files to <out_dir>/config_diff_before_restore.patch
+    (.2.patch, .3.patch, ... if earlier invocations left one). Returns the path or None."""
+    if not diff.strip():
+        return None
+    os.makedirs(out_dir, exist_ok=True)
+    path, k = os.path.join(out_dir, CONFIG_DIFF_NAME + '.patch'), 1
+    while os.path.exists(path):
+        k += 1
+        path = os.path.join(out_dir, f'{CONFIG_DIFF_NAME}.{k}.patch')
+    with open(path, 'w') as f:
+        f.write(diff)
+    files = re.findall(r'^diff --git a/(\S+) ', diff, flags=re.MULTILINE) or CONFIG_FILES
+    log(f'note: {", ".join(files)} differed from HEAD before the first restore '
+        f'(an interrupted run or a manual edit?); the diff is saved in {path}')
+    return path
+
+
+def pin_cpu_for(runs):
+    """The CPU pinned runs use (cpusel's rule, as microbench/run_all.sh), or None."""
+    if not any(r.pinned for r in runs):
+        return None
+    return cpusel.default_cpus()[0]
+
+
 class Builder:
     """Configure+build one configuration. R7: every simulate_* resets the config files,
     configures, builds libstm and all STAMP apps, and only then enters its run loop, so
@@ -313,9 +401,10 @@ class Builder:
     the committed config files (restore_config_files). The CONFIG: check of every run and the
     rebuilt-binaries check below catch any remaining mismatch or build failure."""
 
-    def __init__(self):
+    def __init__(self, log=print):
         self.touched_stamp = False
         self.mcats_makefile = None       # saved content of MCATS's tinySTM/Makefile
+        self.log = log
 
     def __call__(self, key, runs, out_dir):
         r0 = runs[0]
@@ -333,13 +422,15 @@ class Builder:
                            t0, 'mcats', log_path)
             return
         sf = ex.sf
+        if not self.touched_stamp:       # R22 m2: keep what the first restore would discard
+            save_config_diff(out_dir, git_config_diff(), self.log)
         self.touched_stamp = True
-        # Start every build from the committed config files. The simulate_* toggles are
-        # literal .replace calls that are not idempotent across builds: after simulate_suicide,
-        # '# DEFINES += -DCM=CM_MODULAR' has become '# # DEFINES ...', and a following
-        # simulate_polka builds without CM_MODULAR (CM=SUICIDE). From HEAD each one is correct.
+        # Start every build from the committed config files, so that a build never depends on
+        # what an earlier build or an interrupted run left in them (the CONFIG: check and the
+        # STAMP flag check below verify the result).
         restore_config_files()
         label, cmax, extra = key
+        log_start = os.path.getsize(log_path) if os.path.exists(log_path) else 0
         kw = dict(simulation_times=0, threads_list=[], log_path=os.path.dirname(log_path),
                   benchmarks=None, RSS=False, extra_defines=list(extra))
         with redirect_output(log_path):
@@ -359,6 +450,13 @@ class Builder:
         bins = {os.path.join(STAMP_DIR, ex.binary_of(r.cmd), ex.binary_of(r.cmd)) for r in runs}
         _check_rebuilt([os.path.join(REPO_ROOT, 'tinySTM', 'lib', 'libstm.a')] + sorted(bins),
                        t0, r0.tag, log_path)
+        with open(log_path, errors='replace') as f:      # this build's part of the log only
+            f.seek(log_start)
+            problems = check_stamp_flags(f.read(), ex.expected_stamp_flags_for(r0))
+        if problems:
+            raise PhaseAborted(f'STAMP build flags do not match {r0.tag} '
+                               f'({ex.describe_config(key)}): ' + '; '.join(problems) +
+                               f' (see {log_path})')
 
     def restore(self):
         if self.touched_stamp:
@@ -399,7 +497,9 @@ def run_command(cmd, cwd, env=None, timeout=TIMEOUT):
     return out or '', status, time.monotonic() - t0
 
 
-def execute(run, out_dir):
+def execute(run, out_dir, pin_cpu=None):
+    """Run one execution; pin_cpu runs it under 'taskset -c <pin_cpu>' (the logged command
+    stays run.full_cmd)."""
     if run.kind == 'mcats':
         # As mcats_run.run_one: STM_STATS=1, cwd = a run directory holding mcats_conf.txt.
         rundir = os.path.join(out_dir, 'rundir')
@@ -408,7 +508,8 @@ def execute(run, out_dir):
             f.write(mcats_run.MCATS_CONF)
         return run_command(run.full_cmd, rundir, dict(os.environ, STM_STATS='1'),
                            timeout=mcats_run.TIMEOUT)
-    return run_command(run.full_cmd, STAMP_DIR)
+    cmd = run.full_cmd if pin_cpu is None else f'taskset -c {int(pin_cpu)} {run.full_cmd}'
+    return run_command(cmd, STAMP_DIR)
 
 
 # ---------------------------------------------------------------------------------------
@@ -711,7 +812,8 @@ def parse_threads(s):
     return ts
 
 
-def print_plan(exp, runs, required, out_dir, resume, need, existing, profile, out_root):
+def print_plan(exp, runs, required, out_dir, resume, need, existing, profile, out_root,
+               pin_cpu=None):
     groups = ex.configs(runs)
     execs = sum(need[r.ident] for r in runs) if resume else len(runs) * required
     print(f'== {exp} (profile {profile}): {len(runs)} runs x {required} = {len(runs) * required} '
@@ -719,6 +821,8 @@ def print_plan(exp, runs, required, out_dir, resume, need, existing, profile, ou
     if resume:
         print(f'   --resume: {execs} executions to go, '
               f'{sum(1 for g in groups.values() if any(need[r.ident] for r in g))} rebuilds')
+    if pin_cpu is not None:
+        print(f'   pinned runs: pinned with taskset -c {pin_cpu} (the CPU of microbench/run_all.sh)')
     for gi, (key, group) in enumerate(groups.items(), 1):
         print(f'config {gi}/{len(groups)}: {ex.describe_config(key)} ({len(group)} runs)')
         for r in group:
@@ -745,7 +849,12 @@ def do_experiment(exp, args, argv):
         problem = resume_problem(out_dir, args.resume, any(existing.values()), any(need.values()),
                                  args.resume_across_commits, git_head())
         problems += [problem] if problem else []
-        print_plan(exp, runs, required, out_dir, args.resume, need, existing, args.profile, args.out_root)
+        try:
+            pin_cpu = pin_cpu_for(runs)
+        except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+            pin_cpu = None                  # preflight reports it
+        print_plan(exp, runs, required, out_dir, args.resume, need, existing, args.profile,
+                   args.out_root, pin_cpu)
         for p in problems:
             print(f'WARNING: a real run would refuse to start: {p}')
         return RC_OK
@@ -766,10 +875,17 @@ def do_experiment(exp, args, argv):
         meta_extra['new_default'] = args.default_policy or ex.NEW_DEFAULT
     if any(r.kind == 'mcats' for r in runs):
         meta_extra['yada_fix_mcats'] = yada_fix_state(os.path.join(ex.MCATS_DIR, 'stamp'))
+    pin_cpu = pin_cpu_for(runs)
+    if pin_cpu is not None:
+        meta_extra['pin_cpu'] = pin_cpu
+        meta_extra['pin_rule'] = ('taskset -c pin_cpu for the pinned runs: first CPU of the '
+                                  'max-MAXMHZ group of lscpu -e (scripts/revision/cpusel.py, as '
+                                  'microbench/run_all.sh)')
     builder = Builder()
     try:
         return run_phase(exp, runs, out_dir, required, args.resume, builder,
-                         lambda r: execute(r, out_dir), profile=args.profile,
+                         lambda r: execute(r, out_dir, pin_cpu if r.pinned else None),
+                         profile=args.profile,
                          meta=(argv, meta_extra), max_consec_timeouts=args.max_consecutive_timeouts,
                          across_commits=args.resume_across_commits)
     finally:

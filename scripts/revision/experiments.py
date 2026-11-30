@@ -16,6 +16,8 @@ Calls made here where spec §6 leaves a detail open (each is in the Task 9 repor
   profile's thread count (32 local, 128 EPYC), as spec §6 lists them (R21). Every E7 run has the throughput sampler on, MCATS's and SwitchSTM's
   alike, so the long-input comparison uses the same instrumentation on both sides.
 - The local profile runs a reduced E6 M6 sweep (R+W in {2, 32, 512}, theta in {0, 1.2}).
+- E6m4 (M4, 1 thread) runs pinned with taskset to the CPU microbench/run_all.sh measures M1-M3
+  on (scripts/revision/cpusel.py), so spec §8.9's M4 vs M1-M3 check compares one CPU (R22 m4).
 """
 from __future__ import annotations
 
@@ -97,6 +99,7 @@ class Run:
     bench: str            # benchmark name; long inputs end in _long, txbench names carry params
     cmd: str              # command without the thread count
     threads: int
+    pinned: bool = False  # run with taskset on cpusel's CPU (E6m4); not part of the command
 
     @property
     def kind(self):
@@ -154,6 +157,14 @@ def expected_config_for(run):
         return {'MCATS': '1', 'TS': '1' if TS in run.extra else '0',
                 'TX_PER_CYCLE': conf['TX_PER_CYCLE'], 'INIT_ADMITTED': conf['INITIAL_MAX_ADMITTED_TX']}
     return revlib.expected_config(run.label, run.cmax, run.extra)
+
+
+def expected_stamp_flags_for(run):
+    """-D flags STAMP's compile lines must (True) or must not (False) carry for the run's build
+    (None for MCATS and the microbenchmarks, which do not build STAMP with Makefile.stm)."""
+    if run.kind != 'stamp':
+        return None
+    return revlib.expected_stamp_flags(run.label, run.extra)
 
 
 def describe_config(key):
@@ -214,11 +225,11 @@ def mcats_cmd(bench, long_input):
     return mcats_run.build_command(bench, '', _MCATS_STANDARD, long_input, MCATS_DIR)
 
 
-def _run(label, bench, threads, cmd=None, cmax=DEFAULT_CMAX, extra=()):
+def _run(label, bench, threads, cmd=None, cmax=DEFAULT_CMAX, extra=(), pinned=False):
     policy, ci = parse_label(label)
     if cmd is None:
         cmd = sf.BENCHMARK_MAP[bench]
-    return Run(label, policy, ci, cmax, list(extra), bench, cmd, threads)
+    return Run(label, policy, ci, cmax, list(extra), bench, cmd, threads, pinned)
 
 
 def _long(label, bench, threads, extra):
@@ -263,7 +274,7 @@ def build(exp, profile, default_policy=None):
         return [_run(l, b, T, cmax=c) for l, c in E6_ABLATION for b in STAMP10]
     if exp == 'E6m4':
         return [_run(l, f'txbench_rw{rw}_F{M4_FORCED_ABORTS}', 1,
-                     txbench_cmd(rw, M4_LOG2S, 0, M4_FORCED_ABORTS))
+                     txbench_cmd(rw, M4_LOG2S, 0, M4_FORCED_ABORTS), pinned=True)
                 for l in E6_M4_LABELS for rw in TXB_RW]
     if exp == 'E6m6':
         rws = TXB_RW if profile == 'epyc' else TXB_RW_LOCAL

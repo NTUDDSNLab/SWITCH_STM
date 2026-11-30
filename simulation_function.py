@@ -48,59 +48,74 @@ def parse_threads_list():
         i += 1
     return threads if threads else [16]
 
-EXTRA_DEFINE_FLAGS = ['STM_LATENCY_PROFILE', 'STM_THROUGHPUT_SAMPLE', 'SWITCH_STM_DEBUG_STATS']
+# Instrumentation flags that rev_run.py and simulation.py turn on through extra_defines. Each has
+# a '-D'/'-U' pair in tinySTM/Makefile and a commented CFLAGS line in Makefile.stm, and the reset
+# functions turn it off.
+EXTRA_DEFINE_FLAGS = ['STM_LATENCY_PROFILE', 'STM_THROUGHPUT_SAMPLE', 'SWITCH_STM_DEBUG_STATS',
+                      'SWITCH_STM_METRIC_PROFILE']
+TIME_PROFILE = 'SWITCH_STM_TIME_PROFILE'
+METRIC_PROFILE = 'SWITCH_STM_METRIC_PROFILE'
+
+# Config toggles. Every toggled line is found by a line-anchored regex: optional blanks, any
+# number of '#' comment prefixes, then the directive. The patterns use [ \t] only, so they never
+# span lines, and each toggle requires exactly one matching line. Enabling removes every '#';
+# disabling leaves exactly one '# '. The rest of the line is kept as it is (e.g. the tab of
+# 'CFLAGS\t += -DSWITCH_STM_TIME_PROFILE'), so repeated toggles never accumulate '# # '.
+_COMMENT_PREFIX = r'^[ \t]*(?:#[ \t]*)*'
+
+
+def _set_line(content, body_re, on, what):
+    """Uncomment (on) or comment out (off) the one line whose text after the comment prefix is
+    matched by body_re (a regex for the rest of the line, without newlines)."""
+    pat = _COMMENT_PREFIX + '(' + body_re + r')[ \t]*$'
+    content, n = re.subn(pat, lambda m: ('' if on else '# ') + m.group(1), content,
+                         flags=re.MULTILINE)
+    if n != 1:
+        raise RuntimeError(f"Expected exactly one {what} line, found {n}")
+    return content
+
+
+def _set_define(content, d, flag, on):
+    """tinySTM/Makefile line 'DEFINES += -<d><flag>' on or off; flag may carry a value
+    ('CM=CM_SUICIDE', 'DESIGN=WRITE_BACK_ETL')."""
+    return _set_line(content, r'DEFINES[ \t]*\+=[ \t]*-' + d + re.escape(flag), on,
+                     f"'DEFINES += -{d}{flag}'")
+
 
 def _toggle_define(content, flag, on):
-    """Line-anchored toggle of the '-D<flag>' / '-U<flag>' pair in tinySTM/Makefile.
-    Anchoring avoids prefix collisions (e.g. SWITCH_STM vs SWITCH_STM_DEBUG_STATS)."""
-    for d, active in (('D', on), ('U', not on)):
-        pat = r'^(?:#[ \t]*)*DEFINES[ \t]*\+=[ \t]*-' + d + re.escape(flag) + r'[ \t]*$'
-        new = ('' if active else '# ') + f'DEFINES += -{d}{flag}'
-        content, n = re.subn(pat, new, content, flags=re.MULTILINE)
-        if n != 1:
-            raise RuntimeError(f"Expected exactly one '-{d}{flag}' line, found {n}")
-    return content
+    """Line-anchored toggle of the '-D<flag>' / '-U<flag>' pair in tinySTM/Makefile (on: -D
+    active, -U commented). Anchoring avoids prefix collisions (e.g. SWITCH_STM vs
+    SWITCH_STM_DEBUG_STATS)."""
+    content = _set_define(content, 'D', flag, on)
+    return _set_define(content, 'U', flag, not on)
+
 
 def _toggle_stamp_flag(content, flag, on):
-    pat = r'^(?:#[ \t]*)*CFLAGS[ \t]*\+=[ \t]*-D' + re.escape(flag) + r'[ \t]*$'
-    new = ('' if on else '# ') + f'CFLAGS   += -D{flag}'
-    content, n = re.subn(pat, new, content, flags=re.MULTILINE)
-    if n != 1:
-        raise RuntimeError(f"Expected exactly one CFLAGS line for {flag}, found {n}")
-    return content
+    """Toggle the CFLAGS line of Makefile.stm whose last token is -D<flag>. That is also the
+    SWITCH_STM line, which carries the libaco/src include paths before -DSWITCH_STM."""
+    return _set_line(content, r'CFLAGS[ \t]*\+=(?:[^\n#]*[ \t])?-D' + re.escape(flag), on,
+                     f"CFLAGS line for {flag}")
 
-def _set_extra_defines_off(makefile_path):
-    with open(makefile_path, 'r') as f:
+
+def _use_cm(content, cm):
+    """Enable 'DEFINES += -DCM=<cm>' and comment out the other CM line the scripts use."""
+    other = 'CM_MODULAR' if cm == 'CM_SUICIDE' else 'CM_SUICIDE'
+    content = _set_define(content, 'D', 'CM=' + cm, True)
+    return _set_define(content, 'D', 'CM=' + other, False)
+
+
+def _edit(path, fn):
+    with open(path, 'r') as f:
         content = f.read()
-    for flag in EXTRA_DEFINE_FLAGS:
-        content = _toggle_define(content, flag, False)
-    with open(makefile_path, 'w') as f:
+    content = fn(content)
+    with open(path, 'w') as f:
         f.write(content)
 
-def _set_extra_stamp_flags_off(makefile_path):
-    with open(makefile_path, 'r') as f:
-        content = f.read()
-    for flag in EXTRA_DEFINE_FLAGS:
-        content = _toggle_stamp_flag(content, flag, False)
-    with open(makefile_path, 'w') as f:
-        f.write(content)
 
-def set_stamp_epoch_gc(on, stamp_makefile='stamp-master/common/Makefile.stm'):
-    """Toggle STAMP's '-DEPOCH_GC' line. libstm is always built with EPOCH_GC, which changes
-    coroutine_t; policies >= 4 decide inside libstm, so STAMP must use the same layout.
-    Policies 0-3 keep the published build (off)."""
-    with open(stamp_makefile, 'r') as f:
-        content = f.read()
-    content = _toggle_stamp_flag(content, 'EPOCH_GC', on)
-    with open(stamp_makefile, 'w') as f:
-        f.write(content)
-
-def apply_extra_defines(flags, stm_makefile='tinySTM/Makefile', stamp_makefile='stamp-master/common/Makefile.stm'):
-    """Enable instrumentation flags in both Makefiles (after a reset, before make)."""
-    flags = list(flags or [])
-    for flag in flags:
-        if flag not in EXTRA_DEFINE_FLAGS:
-            raise ValueError(f"Unknown extra define '{flag}', expected one of {EXTRA_DEFINE_FLAGS}")
+def set_flags(flags, on, stm_makefile='tinySTM/Makefile', stamp_makefile='stamp-master/common/Makefile.stm'):
+    """Turn each flag on or off in both trees: the -D/-U pair in tinySTM/Makefile and the
+    CFLAGS line of Makefile.stm. Both files are written only if every toggle succeeds."""
+    flags = list(flags)
     if not flags:
         return
     with open(stm_makefile, 'r') as f:
@@ -108,87 +123,77 @@ def apply_extra_defines(flags, stm_makefile='tinySTM/Makefile', stamp_makefile='
     with open(stamp_makefile, 'r') as f:
         stamp = f.read()
     for flag in flags:
-        mk = _toggle_define(mk, flag, True)
-        stamp = _toggle_stamp_flag(stamp, flag, True)
+        mk = _toggle_define(mk, flag, on)
+        stamp = _toggle_stamp_flag(stamp, flag, on)
     with open(stm_makefile, 'w') as f:
         f.write(mk)
     with open(stamp_makefile, 'w') as f:
         f.write(stamp)
 
+
+def set_stamp_epoch_gc(on, stamp_makefile='stamp-master/common/Makefile.stm'):
+    """Toggle STAMP's '-DEPOCH_GC' line. libstm is always built with EPOCH_GC, which changes
+    coroutine_t; policies >= 4 decide inside libstm, so STAMP must use the same layout.
+    Policies 0-3 keep the published build (off)."""
+    _edit(stamp_makefile, lambda c: _toggle_stamp_flag(c, 'EPOCH_GC', on))
+
+
+def apply_extra_defines(flags, stm_makefile='tinySTM/Makefile', stamp_makefile='stamp-master/common/Makefile.stm'):
+    """Enable instrumentation flags in both Makefiles (after a reset, before make)."""
+    flags = list(flags or [])
+    for flag in flags:
+        if flag not in EXTRA_DEFINE_FLAGS:
+            raise ValueError(f"Unknown extra define '{flag}', expected one of {EXTRA_DEFINE_FLAGS}")
+    set_flags(flags, True, stm_makefile, stamp_makefile)
+
+
+def enable_time_profile(stm_makefile='tinySTM/Makefile', stamp_makefile='stamp-master/common/Makefile.stm'):
+    """SWITCH_STM_TIME_PROFILE on in both trees (simulate_*(TP=True), -time_profile, _TP)."""
+    set_flags([TIME_PROFILE], True, stm_makefile, stamp_makefile)
+
+
 def enable_switch_flags(ci, stm_makefile='tinySTM/Makefile', stamp_makefile='stamp-master/common/Makefile.stm'):
     """Turn on SWITCH_STM, CM_SUICIDE and (if ci) CONTENTION_INTENSITY in both Makefiles."""
-    with open(stm_makefile, 'r') as f:
-        makefile_content = f.read()
-    modified = makefile_content.replace('# DEFINES += -DCM=CM_SUICIDE','DEFINES += -DCM=CM_SUICIDE') \
-                               .replace('DEFINES += -DCM=CM_MODULAR','# DEFINES += -DCM=CM_MODULAR')
-    modified = _toggle_define(modified, 'SWITCH_STM', True)
-    if ci:
-        modified = modified.replace('# DEFINES += -DCONTENTION_INTENSITY','DEFINES += -DCONTENTION_INTENSITY') \
-                           .replace('DEFINES += -UCONTENTION_INTENSITY','# DEFINES += -UCONTENTION_INTENSITY')
-    with open(stm_makefile, 'w') as f:
-        f.write(modified)
+    def stm(c):
+        c = _use_cm(c, 'CM_SUICIDE')
+        c = _toggle_define(c, 'SWITCH_STM', True)
+        return _toggle_define(c, 'CONTENTION_INTENSITY', True) if ci else c
 
-    with open(stamp_makefile, 'r') as f:
-        makefile_content = f.read()
-    modified = makefile_content.replace('# CFLAGS   += -I$(STM)/libaco -I$(STM)/src -I$(STM)/src/atomic_ops -DSWITCH_STM','CFLAGS   += -I$(STM)/libaco -I$(STM)/src -I$(STM)/src/atomic_ops -DSWITCH_STM')
-    if ci:
-        modified = modified.replace('# CFLAGS   += -DCONTENTION_INTENSITY','CFLAGS   += -DCONTENTION_INTENSITY')
-    with open(stamp_makefile, 'w') as f:
-        f.write(modified)
+    def stamp(c):
+        c = _toggle_stamp_flag(c, 'SWITCH_STM', True)
+        return _toggle_stamp_flag(c, 'CONTENTION_INTENSITY', True) if ci else c
+
+    _edit(stm_makefile, stm)
+    _edit(stamp_makefile, stamp)
+
+
+# Flags whose '-D'/'-U' pair the libstm reset turns off (-D commented, -U active).
+STM_RESET_FLAGS = ['SWITCH_STM', 'CONTENTION_INTENSITY', TIME_PROFILE, 'CM_POLKA',
+                   'SHRINK_ENABLE', 'ATS_ENABLE'] + EXTRA_DEFINE_FLAGS
+# Makefile.stm lines the STAMP reset comments out. ATS_ENABLE and CM_POLKA have no STAMP line.
+STAMP_RESET_FLAGS = ['SWITCH_STM', 'CONTENTION_INTENSITY', TIME_PROFILE,
+                     'SHRINK_ENABLE'] + EXTRA_DEFINE_FLAGS + ['EPOCH_GC']
+
 
 def reset_makefile_config_to_suicide(makefile_path='tinySTM/Makefile'):
-    with open(makefile_path, 'r') as f:
-        makefile_content = f.read()
-    modified_makefile_content = makefile_content.replace('# DEFINES += -DCM=CM_SUICIDE','DEFINES += -DCM=CM_SUICIDE') \
-                                                .replace('# DEFINES += -DCM=CM_MODULAR','DEFINES += -DCM=CM_MODULAR') \
-                                                .replace('# DEFINES += -DSWITCH_STM','DEFINES += -DSWITCH_STM') \
-                                                .replace('# DEFINES += -USWITCH_STM','DEFINES += -USWITCH_STM') \
-                                                .replace('# DEFINES += -DCONTENTION_INTENSITY','DEFINES += -DCONTENTION_INTENSITY') \
-                                                .replace('# DEFINES += -UCONTENTION_INTENSITY','DEFINES += -UCONTENTION_INTENSITY') \
-                                                .replace('# DEFINES += -DCM_POLKA','DEFINES += -DCM_POLKA') \
-                                                .replace('# DEFINES += -UCM_POLKA','DEFINES += -UCM_POLKA') \
-                                                .replace('# DEFINES += -DSHRINK_ENABLE','DEFINES += -DSHRINK_ENABLE') \
-                                                .replace('# DEFINES += -USHRINK_ENABLE','DEFINES += -USHRINK_ENABLE') \
-                                                .replace('# DEFINES += -DATS_ENABLE','DEFINES += -DATS_ENABLE') \
-                                                .replace('# DEFINES += -UATS_ENABLE','DEFINES += -UATS_ENABLE')
-    with open(makefile_path, 'w') as f:
-        f.write(modified_makefile_content)
+    """Every toggled flag off. Both CM lines are left commented out, as the original reset did:
+    CM then defaults to CM_SUICIDE (stm_internal.h '#ifndef CM'), and every simulate_*
+    explicitly enables the CM it builds with. DESIGN lines are not touched."""
+    def reset(c):
+        for cm in ('CM_SUICIDE', 'CM_MODULAR'):
+            c = _set_define(c, 'D', 'CM=' + cm, False)
+        for flag in STM_RESET_FLAGS:
+            c = _toggle_define(c, flag, False)
+        return c
+    _edit(makefile_path, reset)
 
-    with open(makefile_path, 'r') as f:
-        makefile_content = f.read()
-    modified_makefile_content = makefile_content.replace('DEFINES += -DCM=CM_SUICIDE','# DEFINES += -DCM=CM_SUICIDE') \
-                                                .replace('DEFINES += -DCM=CM_MODULAR','# DEFINES += -DCM=CM_MODULAR') \
-                                                .replace('DEFINES += -DSWITCH_STM','# DEFINES += -DSWITCH_STM') \
-                                                .replace('DEFINES += -DCONTENTION_INTENSITY','# DEFINES += -DCONTENTION_INTENSITY') \
-                                                .replace('DEFINES += -DCM_POLKA','# DEFINES += -DCM_POLKA') \
-                                                .replace('DEFINES += -DSHRINK_ENABLE','# DEFINES += -DSHRINK_ENABLE') \
-                                                .replace('DEFINES += -DATS_ENABLE','# DEFINES += -DATS_ENABLE')
-    with open(makefile_path, 'w') as f:
-        f.write(modified_makefile_content)
-    _set_extra_defines_off(makefile_path)
 
 def reset_makefile_stm_config_to_suicide(makefile_path='stamp-master/common/Makefile.stm'):
-    with open(makefile_path, 'r') as f:
-        makefile_content = f.read()
-    modified_makefile_content = makefile_content.replace('# CFLAGS   += -I$(STM)/libaco -I$(STM)/src -I$(STM)/src/atomic_ops -DSWITCH_STM','CFLAGS   += -I$(STM)/libaco -I$(STM)/src -I$(STM)/src/atomic_ops -DSWITCH_STM') \
-                                                .replace('# CFLAGS   += -DCONTENTION_INTENSITY','CFLAGS   += -DCONTENTION_INTENSITY') \
-                                                .replace('# CFLAGS	 += -DSWITCH_STM_TIME_PROFILE','CFLAGS	 += -DSWITCH_STM_TIME_PROFILE') \
-                                                .replace('# CFLAGS   += -DSHRINK_ENABLE','CFLAGS   += -DSHRINK_ENABLE') \
-                                                .replace('# CFLAGS   += -DATS_ENABLE','CFLAGS   += -DATS_ENABLE')
-    with open(makefile_path, 'w') as f:
-        f.write(modified_makefile_content)
-
-    with open(makefile_path, 'r') as f:
-        makefile_content = f.read()
-    modified_makefile_content = makefile_content.replace('CFLAGS   += -I$(STM)/libaco -I$(STM)/src -I$(STM)/src/atomic_ops -DSWITCH_STM','# CFLAGS   += -I$(STM)/libaco -I$(STM)/src -I$(STM)/src/atomic_ops -DSWITCH_STM') \
-                                                .replace('CFLAGS   += -DCONTENTION_INTENSITY','# CFLAGS   += -DCONTENTION_INTENSITY') \
-                                                .replace('CFLAGS	 += -DSWITCH_STM_TIME_PROFILE','# CFLAGS	 += -DSWITCH_STM_TIME_PROFILE') \
-                                                .replace('CFLAGS   += -DSHRINK_ENABLE','# CFLAGS   += -DSHRINK_ENABLE') \
-                                                .replace('CFLAGS   += -DATS_ENABLE','# CFLAGS   += -DATS_ENABLE')
-    with open(makefile_path, 'w') as f:
-        f.write(modified_makefile_content)
-    _set_extra_stamp_flags_off(makefile_path)
-    set_stamp_epoch_gc(False, makefile_path)
+    def reset(c):
+        for flag in STAMP_RESET_FLAGS:
+            c = _toggle_stamp_flag(c, flag, False)
+        return c
+    _edit(makefile_path, reset)
 
 # Mapping from schedule policy name to the SCHEDULE_POLICY case in tinySTM/src/switcher.h
 SCHEDULE_POLICY_MAP = {
@@ -339,27 +344,11 @@ def simulate_suicide(simulation_times=1, threads_list=[16], log_path="./log", TP
     reset_makefile_stm_config_to_suicide()
 
     # Explicitly enable CM_SUICIDE
-    with open('tinySTM/Makefile', 'r') as f:
-        makefile_content = f.read()
-    modified_makefile_content = makefile_content.replace('# DEFINES += -DCM=CM_SUICIDE','DEFINES += -DCM=CM_SUICIDE') \
-                                                .replace('DEFINES += -DCM=CM_MODULAR','# DEFINES += -DCM=CM_MODULAR')
-    with open('tinySTM/Makefile', 'w') as f:
-        f.write(modified_makefile_content)
+    _edit('tinySTM/Makefile', lambda c: _use_cm(c, 'CM_SUICIDE'))
 
-    # If TP is true ,emable SWITCH_STM time profile
+    # If TP is true, enable SWITCH_STM time profile in both trees
     if (TP == True):
-        with open('tinySTM/Makefile', 'r') as f:
-            makefile_content = f.read()
-        modified_makefile_content = re.sub(r'^\s*#?\s*DEFINES\s*\+=\s*-DSWITCH_STM_TIME_PROFILE', 'DEFINES += -DSWITCH_STM_TIME_PROFILE', makefile_content, flags=re.MULTILINE)
-        modified_makefile_content = re.sub(r'^\s*#?\s*DEFINES\s*\+=\s*-USWITCH_STM_TIME_PROFILE', '# DEFINES += -USWITCH_STM_TIME_PROFILE', modified_makefile_content, flags=re.MULTILINE)
-        with open('tinySTM/Makefile', 'w') as f:
-            f.write(modified_makefile_content)
-
-        with open('stamp-master/common/Makefile.stm', 'r') as f:
-            makefile_content = f.read()
-        modified_makefile_content = makefile_content.replace('# CFLAGS	 += -DSWITCH_STM_TIME_PROFILE','CFLAGS	 += -DSWITCH_STM_TIME_PROFILE')
-        with open('stamp-master/common/Makefile.stm', 'w') as f:
-            f.write(modified_makefile_content)
+        enable_time_profile()
 
     if extra_defines:
         apply_extra_defines(extra_defines)
@@ -405,35 +394,19 @@ def simulate_polka(simulation_times=1, threads_list=[16], log_path="./log", TP=F
     reset_makefile_stm_config_to_suicide()
 
     # Modify the configuration of tinySTM to POLKA (Polka requires CM_MODULAR and WRITE_BACK_ETL)
-    with open('tinySTM/Makefile', 'r') as f:
-        makefile_content = f.read()
-    # Set DESIGN to WRITE_BACK_ETL (required for CM_MODULAR)
-    modified_makefile_content = makefile_content.replace('DEFINES += -DDESIGN=WRITE_BACK_CTL','# DEFINES += -DDESIGN=WRITE_BACK_CTL') \
-                                                .replace('DEFINES += -DDESIGN=WRITE_THROUGH','# DEFINES += -DDESIGN=WRITE_THROUGH') \
-                                                .replace('DEFINES += -DDESIGN=MODULAR','# DEFINES += -DDESIGN=MODULAR') \
-                                                .replace('# DEFINES += -DDESIGN=WRITE_BACK_ETL','DEFINES += -DDESIGN=WRITE_BACK_ETL')
-    # Enable CM_MODULAR and CM_POLKA
-    modified_makefile_content = modified_makefile_content.replace('# DEFINES += -DCM=CM_MODULAR','DEFINES += -DCM=CM_MODULAR') \
-                                                .replace('DEFINES += -DCM=CM_SUICIDE','# DEFINES += -DCM=CM_SUICIDE') \
-                                                .replace('# DEFINES += -DCM_POLKA','DEFINES += -DCM_POLKA') \
-                                                .replace('DEFINES += -UCM_POLKA','# DEFINES += -UCM_POLKA')
-    with open('tinySTM/Makefile', 'w') as f:
-        f.write(modified_makefile_content)
+    def polka(c):
+        # Set DESIGN to WRITE_BACK_ETL (required for CM_MODULAR)
+        for design in ('WRITE_BACK_CTL', 'WRITE_THROUGH', 'MODULAR'):
+            c = _set_define(c, 'D', 'DESIGN=' + design, False)
+        c = _set_define(c, 'D', 'DESIGN=WRITE_BACK_ETL', True)
+        # Enable CM_MODULAR and CM_POLKA
+        c = _use_cm(c, 'CM_MODULAR')
+        return _toggle_define(c, 'CM_POLKA', True)
+    _edit('tinySTM/Makefile', polka)
 
-    # If TP is true ,emable SWITCH_STM time profile
+    # If TP is true, enable SWITCH_STM time profile in both trees
     if (TP == True):
-        with open('tinySTM/Makefile', 'r') as f:
-            makefile_content = f.read()
-        modified_makefile_content = re.sub(r'^\s*#?\s*DEFINES\s*\+=\s*-DSWITCH_STM_TIME_PROFILE', 'DEFINES += -DSWITCH_STM_TIME_PROFILE', makefile_content, flags=re.MULTILINE)
-        modified_makefile_content = re.sub(r'^\s*#?\s*DEFINES\s*\+=\s*-USWITCH_STM_TIME_PROFILE', '# DEFINES += -USWITCH_STM_TIME_PROFILE', modified_makefile_content, flags=re.MULTILINE)
-        with open('tinySTM/Makefile', 'w') as f:
-            f.write(modified_makefile_content)
-
-        with open('stamp-master/common/Makefile.stm', 'r') as f:
-            makefile_content = f.read()
-        modified_makefile_content = makefile_content.replace('# CFLAGS	 += -DSWITCH_STM_TIME_PROFILE','CFLAGS	 += -DSWITCH_STM_TIME_PROFILE')
-        with open('stamp-master/common/Makefile.stm', 'w') as f:
-            f.write(modified_makefile_content)
+        enable_time_profile()
 
     if extra_defines:
         apply_extra_defines(extra_defines)
@@ -478,29 +451,11 @@ def simulate_ats(simulation_times=1, threads_list=[16], log_path="./log", TP=Fal
     reset_makefile_stm_config_to_suicide()
 
     # Modify the configuration of tinySTM to ATS
-    with open('tinySTM/Makefile', 'r') as f:
-        makefile_content = f.read()
-    modified_makefile_content = makefile_content.replace('# DEFINES += -DCM=CM_SUICIDE','DEFINES += -DCM=CM_SUICIDE') \
-                                                .replace('DEFINES += -DCM=CM_MODULAR','# DEFINES += -DCM=CM_MODULAR') \
-                                                .replace('# DEFINES += -DATS_ENABLE','DEFINES += -DATS_ENABLE') \
-                                                .replace('DEFINES += -UATS_ENABLE','# DEFINES += -UATS_ENABLE')
-    with open('tinySTM/Makefile', 'w') as f:
-        f.write(modified_makefile_content)
+    _edit('tinySTM/Makefile', lambda c: _toggle_define(_use_cm(c, 'CM_SUICIDE'), 'ATS_ENABLE', True))
 
-    # If TP is true ,emable SWITCH_STM time profile
+    # If TP is true, enable SWITCH_STM time profile in both trees
     if (TP == True):
-        with open('tinySTM/Makefile', 'r') as f:
-            makefile_content = f.read()
-        modified_makefile_content = re.sub(r'^\s*#?\s*DEFINES\s*\+=\s*-DSWITCH_STM_TIME_PROFILE', 'DEFINES += -DSWITCH_STM_TIME_PROFILE', makefile_content, flags=re.MULTILINE)
-        modified_makefile_content = re.sub(r'^\s*#?\s*DEFINES\s*\+=\s*-USWITCH_STM_TIME_PROFILE', '# DEFINES += -USWITCH_STM_TIME_PROFILE', modified_makefile_content, flags=re.MULTILINE)
-        with open('tinySTM/Makefile', 'w') as f:
-            f.write(modified_makefile_content)
-
-        with open('stamp-master/common/Makefile.stm', 'r') as f:
-            makefile_content = f.read()
-        modified_makefile_content = makefile_content.replace('# CFLAGS	 += -DSWITCH_STM_TIME_PROFILE','CFLAGS	 += -DSWITCH_STM_TIME_PROFILE')
-        with open('stamp-master/common/Makefile.stm', 'w') as f:
-            f.write(modified_makefile_content)
+        enable_time_profile()
 
     if extra_defines:
         apply_extra_defines(extra_defines)
@@ -547,29 +502,11 @@ def simulate_shrink(simulation_times=1, threads_list=[16], log_path="./log", TP=
     reset_makefile_stm_config_to_suicide()
 
     # Modify the configuration of tinySTM to SHRINK
-    with open('tinySTM/Makefile', 'r') as f:
-        makefile_content = f.read()
-    modified_makefile_content = makefile_content.replace('# DEFINES += -DCM=CM_SUICIDE','DEFINES += -DCM=CM_SUICIDE') \
-                                                .replace('DEFINES += -DCM=CM_MODULAR','# DEFINES += -DCM=CM_MODULAR') \
-                                                .replace('# DEFINES += -DSHRINK_ENABLE','DEFINES += -DSHRINK_ENABLE') \
-                                                .replace('DEFINES += -USHRINK_ENABLE','# DEFINES += -USHRINK_ENABLE')
-    with open('tinySTM/Makefile', 'w') as f:
-        f.write(modified_makefile_content)
+    _edit('tinySTM/Makefile', lambda c: _toggle_define(_use_cm(c, 'CM_SUICIDE'), 'SHRINK_ENABLE', True))
 
-    # If TP is true ,emable SWITCH_STM time profile
+    # If TP is true, enable SWITCH_STM time profile in both trees
     if (TP == True):
-        with open('tinySTM/Makefile', 'r') as f:
-            makefile_content = f.read()
-        modified_makefile_content = re.sub(r'^\s*#?\s*DEFINES\s*\+=\s*-DSWITCH_STM_TIME_PROFILE', 'DEFINES += -DSWITCH_STM_TIME_PROFILE', makefile_content, flags=re.MULTILINE)
-        modified_makefile_content = re.sub(r'^\s*#?\s*DEFINES\s*\+=\s*-USWITCH_STM_TIME_PROFILE', '# DEFINES += -USWITCH_STM_TIME_PROFILE', modified_makefile_content, flags=re.MULTILINE)
-        with open('tinySTM/Makefile', 'w') as f:
-            f.write(modified_makefile_content)
-
-        with open('stamp-master/common/Makefile.stm', 'r') as f:
-            makefile_content = f.read()
-        modified_makefile_content = makefile_content.replace('# CFLAGS	 += -DSWITCH_STM_TIME_PROFILE','CFLAGS	 += -DSWITCH_STM_TIME_PROFILE')
-        with open('stamp-master/common/Makefile.stm', 'w') as f:
-            f.write(modified_makefile_content)
+        enable_time_profile()
 
     if extra_defines:
         apply_extra_defines(extra_defines)
@@ -578,11 +515,7 @@ def simulate_shrink(simulation_times=1, threads_list=[16], log_path="./log", TP=
     subprocess.run(['make'],cwd='tinySTM')
 
     # Modify the configuration of STAMP to SHRINK
-    with open('stamp-master/common/Makefile.stm', 'r') as f:
-        makefile_content = f.read()
-    modified_makefile_content = makefile_content.replace('# CFLAGS   += -DSHRINK_ENABLE','CFLAGS   += -DSHRINK_ENABLE')
-    with open('stamp-master/common/Makefile.stm', 'w') as f:
-        f.write(modified_makefile_content)
+    _edit('stamp-master/common/Makefile.stm', lambda c: _toggle_stamp_flag(c, 'SHRINK_ENABLE', True))
 
     #Compile STAMP
     for directory in directories:
@@ -605,11 +538,7 @@ def simulate_shrink(simulation_times=1, threads_list=[16], log_path="./log", TP=
     print(f"Done all the iterations of shrink! - Current time: {current_time}")
 
     # Undo the modification of configuration of STAMP
-    with open('stamp-master/common/Makefile.stm', 'r') as f:
-        makefile_content = f.read()
-    modified_makefile_content = makefile_content.replace('CFLAGS   += -DSHRINK_ENABLE','# CFLAGS   += -DSHRINK_ENABLE')
-    with open('stamp-master/common/Makefile.stm', 'w') as f:
-        f.write(modified_makefile_content)
+    _edit('stamp-master/common/Makefile.stm', lambda c: _toggle_stamp_flag(c, 'SHRINK_ENABLE', False))
 
 def simulate_switch_stm(simulation_times=1, threads_list=[16], schedule_policy='seq', CI=True, TP=False, PROFILE=False, log_path="./log", benchmarks=None, RSS=False, extra_defines=None, cmax=None):
     ###############SWITCH_STM###############
@@ -646,37 +575,14 @@ def simulate_switch_stm(simulation_times=1, threads_list=[16], schedule_policy='
     if cmax is not None:
         set_max_cor(cmax)
 
-    # If TP is true ,emable SWITCH_STM time profile
+    # If TP is true, enable SWITCH_STM time profile in both trees
     if (TP == True):
-        with open('tinySTM/Makefile', 'r') as f:
-            makefile_content = f.read()
-        modified_makefile_content = re.sub(r'^\s*#?\s*DEFINES\s*\+=\s*-DSWITCH_STM_TIME_PROFILE', 'DEFINES += -DSWITCH_STM_TIME_PROFILE', makefile_content, flags=re.MULTILINE)
-        modified_makefile_content = re.sub(r'^\s*#?\s*DEFINES\s*\+=\s*-USWITCH_STM_TIME_PROFILE', '# DEFINES += -USWITCH_STM_TIME_PROFILE', modified_makefile_content, flags=re.MULTILINE)
-        with open('tinySTM/Makefile', 'w') as f:
-            f.write(modified_makefile_content)
+        enable_time_profile()
 
-        with open('stamp-master/common/Makefile.stm', 'r') as f:
-            makefile_content = f.read()
-        modified_makefile_content = makefile_content.replace('# CFLAGS	 += -DSWITCH_STM_TIME_PROFILE','CFLAGS	 += -DSWITCH_STM_TIME_PROFILE')
-        with open('stamp-master/common/Makefile.stm', 'w') as f:
-            f.write(modified_makefile_content)
-
-    # If PROFILE is true, enable SWITCH_STM_METRIC_PROFILE
+    # If PROFILE is true, enable SWITCH_STM_METRIC_PROFILE (PSCR counters) in both trees
     if (PROFILE == True):
-        with open('tinySTM/Makefile', 'r') as f:
-            makefile_content = f.read()
-        modified_makefile_content = re.sub(r'^\s*#?\s*DEFINES\s*\+=\s*-DSWITCH_STM_METRIC_PROFILE', 'DEFINES += -DSWITCH_STM_METRIC_PROFILE', makefile_content, flags=re.MULTILINE)
-        modified_makefile_content = re.sub(r'^\s*#?\s*DEFINES\s*\+=\s*-USWITCH_STM_METRIC_PROFILE', '# DEFINES += -USWITCH_STM_METRIC_PROFILE', modified_makefile_content, flags=re.MULTILINE)
-        with open('tinySTM/Makefile', 'w') as f:
-            f.write(modified_makefile_content)
+        set_flags([METRIC_PROFILE], True)
 
-        with open('stamp-master/common/Makefile.stm', 'r') as f:
-            makefile_content = f.read()
-        modified_makefile_content = makefile_content.replace('# CFLAGS	 += -DSWITCH_STM_METRIC_PROFILE','CFLAGS	 += -DSWITCH_STM_METRIC_PROFILE')
-        with open('stamp-master/common/Makefile.stm', 'w') as f:
-            f.write(modified_makefile_content)
-
-            
     if extra_defines:
         apply_extra_defines(extra_defines)
 
@@ -727,32 +633,12 @@ def simulate_switch_stm(simulation_times=1, threads_list=[16], schedule_policy='
     print(f"Done all the iterations of {switch_log_name}! - Current time: {current_time}")
 
     if (PROFILE == True):
-         with open('tinySTM/Makefile', 'r') as f:
-            makefile_content = f.read()
-            # Disable definition
-         modified_makefile_content = re.sub(r'^\s*#?\s*DEFINES\s*\+=\s*-DSWITCH_STM_METRIC_PROFILE', '# DEFINES += -DSWITCH_STM_METRIC_PROFILE', makefile_content, flags=re.MULTILINE)
-         modified_makefile_content = re.sub(r'^\s*#?\s*DEFINES\s*\+=\s*-USWITCH_STM_METRIC_PROFILE', 'DEFINES += -USWITCH_STM_METRIC_PROFILE', modified_makefile_content, flags=re.MULTILINE)
-         with open('tinySTM/Makefile', 'w') as f:
-            f.write(modified_makefile_content)
-
-         with open('stamp-master/common/Makefile.stm', 'r') as f:
-            makefile_content = f.read()
-         modified_makefile_content = makefile_content.replace('CFLAGS	 += -DSWITCH_STM_METRIC_PROFILE', '# CFLAGS	 += -DSWITCH_STM_METRIC_PROFILE')
-         with open('stamp-master/common/Makefile.stm', 'w') as f:
-            f.write(modified_makefile_content)
+        set_flags([METRIC_PROFILE], False)
 
     # Undo the modification of configuration of STAMP
     set_stamp_epoch_gc(False)
-    with open('stamp-master/common/Makefile.stm', 'r') as f:
-        makefile_content = f.read()
-    modified_makefile_content = makefile_content.replace('CFLAGS   += -I$(STM)/libaco -I$(STM)/src -I$(STM)/src/atomic_ops -DSWITCH_STM','# CFLAGS   += -I$(STM)/libaco -I$(STM)/src -I$(STM)/src/atomic_ops -DSWITCH_STM')
-    with open('stamp-master/common/Makefile.stm', 'w') as f:
-        f.write(modified_makefile_content)
+    _edit('stamp-master/common/Makefile.stm', lambda c: _toggle_stamp_flag(c, 'SWITCH_STM', False))
 
     # If CI is true , reset the flag of CI
     if (CI == True):
-        with open('stamp-master/common/Makefile.stm', 'r') as f:
-            makefile_content = f.read()
-        modified_makefile_content = makefile_content.replace('CFLAGS   += -DCONTENTION_INTENSITY','# CFLAGS   += -DCONTENTION_INTENSITY')
-        with open('stamp-master/common/Makefile.stm', 'w') as f:
-            f.write(modified_makefile_content)
+        _edit('stamp-master/common/Makefile.stm', lambda c: _toggle_stamp_flag(c, 'CONTENTION_INTENSITY', False))

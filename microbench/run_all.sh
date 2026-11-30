@@ -21,15 +21,8 @@ done
 case "$OUT" in /*) ;; *) OUT="$PWD/$OUT";; esac
 
 # CPU choice: first CPU in the max-MAXMHZ group; partner on another core of that group.
-read -r DEF_CPU DEF_CPU2 < <(lscpu -e=CPU,CORE,MAXMHZ | python3 -c '
-import sys
-rows = [l.split() for l in sys.stdin.read().splitlines()[1:] if l.strip()]
-rows = [(int(r[0]), int(r[1]), float(r[2])) for r in rows]
-top = max(r[2] for r in rows)
-grp = [r for r in rows if r[2] == top]
-c = grp[0]
-p = next((r for r in grp if r[1] != c[1]), c)
-print(c[0], p[0])')
+# The rule lives in scripts/revision/cpusel.py, which rev_run.py also uses to pin E6m4 (M4).
+read -r DEF_CPU DEF_CPU2 < <(lscpu -e=CPU,CORE,MAXMHZ | python3 "$ROOT/scripts/revision/cpusel.py")
 CPU="${CPU:-$DEF_CPU}"
 if [ -z "$CPU2" ]; then
   if [ "$CPU" = "$DEF_CPU" ]; then CPU2="$DEF_CPU2"; else CPU2=$((CPU + 2)); fi

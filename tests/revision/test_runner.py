@@ -22,9 +22,9 @@ CMD_LINE = re.compile(r'^\s+\[x\d+')   # one dry-run line per Run (ruling R10)
 
 GENOME = './genome/genome -g16384 -s64 -n16777216 -t 32'
 CFG_SUICIDE = ('CONFIG: SWITCH_STM=0 POLICY=- CMAX=- CI=0 CM=SUICIDE POLKA=0 SHRINK=0 ATS=0 '
-               'DESIGN=WBETL LAT=0 TS=0 SWDBG=0')
+               'DESIGN=WBETL LAT=0 TS=0 SWDBG=0 TP=0 MP=0')
 CFG_LAFPC = ('CONFIG: SWITCH_STM=1 POLICY=5 CMAX=5 CI=1 CM=SUICIDE POLKA=0 SHRINK=0 ATS=0 '
-             'DESIGN=WBETL LAT=0 TS=0 SWDBG=0')
+             'DESIGN=WBETL LAT=0 TS=0 SWDBG=0 TP=0 MP=0')
 
 
 def block(cmd, *lines):
@@ -221,7 +221,8 @@ class LogTest(unittest.TestCase):
         # genome prints 'Creating gene and segments... ' without a newline before TM_STARTUP.
         text = 'Executing: x\nCreating gene and segments... ' + CFG_SUICIDE + '\ndone.\n'
         d = rev_run.revlib.parse_config_line(text)
-        self.assertEqual((d.get('SWITCH_STM'), d.get('SWDBG'), len(d)), ('0', '0', 12))
+        self.assertEqual((d.get('SWITCH_STM'), d.get('SWDBG'), len(d)),
+                         ('0', '0', len(rev_run.revlib.CONFIG_KEYS)))
         log = block(GENOME, 'Creating gene and segments... ' + CFG_SUICIDE, 'Time = 1.0')
         exp = ex.expected_config_for(ex.Run('suicide', None, False, 5, [], 'genome',
                                             './genome/genome -g16384 -s64 -n16777216 -t', 32))
@@ -440,6 +441,244 @@ class DryRunTest(unittest.TestCase):
         self.assertEqual(os.path.exists(out_dir), existed)
         if existed:
             self.assertEqual(os.stat(out_dir).st_mtime_ns, before_dir)
+
+
+# ---------------------------------------------------------------------------------------
+# Task 13 (R22): m1 STAMP flag check, m2 config diff, m3 run_epyc.sh options, m4 E6m4 pinning
+# ---------------------------------------------------------------------------------------
+
+LIBSTM_CC = ('cc -I./include -I./src -DNDEBUG -DDESIGN=WRITE_BACK_ETL -DCM=CM_SUICIDE -DSWITCH_STM '
+             '-DSWITCH_STM_TIME_PROFILE -DEPOCH_GC -O2 -DCOMPILE_FLAGS="-I./include -DSWITCH_STM '
+             '-DSWITCH_STM_TIME_PROFILE" -c -o src/stm.o src/stm.c')
+STAMP_GCC = ('gcc -Wall -pthread -O3 -I../lib -DLIST_NO_DUPLICATES -DSTM -I../../tinySTM/include '
+             '-DTM_STATISTICS3 {flags} -c {src} -o {obj}')
+
+
+def stamp_log(flags, odd=None):
+    """Synthetic build log: libstm lines, STAMP compile lines with `flags`, link lines. odd =
+    (source, flags) gives one STAMP file other flags."""
+    lines = ['make: Entering directory', LIBSTM_CC, 'ar crus lib/libstm.a src/stm.o',
+             "make[1]: Entering directory '/x/stamp-master/intruder'"]
+    for src in ['decoder.c', 'intruder.c', '../lib/thread.c', '../lib/vector.c']:
+        f = odd[1] if odd and odd[0] == src else flags
+        lines.append(STAMP_GCC.format(flags=' '.join(f), src=src, obj=src[:-2] + '.o'))
+    lines.append('g++ -L../../tinySTM/lib decoder.o intruder.o ../lib/thread.o -lpthread -lstm -o intruder')
+    return '\n'.join(lines) + '\n'
+
+
+SWITCH_INC = ['-I../../tinySTM/libaco', '-I../../tinySTM/src', '-I../../tinySTM/src/atomic_ops',
+              '-DSWITCH_STM']
+
+
+class StampFlagCheckTest(unittest.TestCase):
+    def test_expected_stamp_flags(self):
+        from scripts.revision import revlib
+        on = lambda d: sorted(f for f, v in d.items() if v)
+        self.assertEqual(on(revlib.expected_stamp_flags('suicide', [])), [])
+        self.assertEqual(on(revlib.expected_stamp_flags('shrink', [])), ['SHRINK_ENABLE'])
+        self.assertEqual(on(revlib.expected_stamp_flags('switch_laf', [])), ['SWITCH_STM'])
+        self.assertEqual(on(revlib.expected_stamp_flags('switch_laf_CI', [])),
+                         ['CONTENTION_INTENSITY', 'SWITCH_STM'])
+        self.assertEqual(on(revlib.expected_stamp_flags('switch_lafpc', ['STM_LATENCY_PROFILE'])),
+                         ['EPOCH_GC', 'STM_LATENCY_PROFILE', 'SWITCH_STM'])
+        self.assertEqual(on(revlib.expected_stamp_flags('switch_rndpc_CI', ['SWITCH_STM_METRIC_PROFILE'])),
+                         ['CONTENTION_INTENSITY', 'EPOCH_GC', 'SWITCH_STM', 'SWITCH_STM_METRIC_PROFILE'])
+        d = revlib.expected_stamp_flags('ats', ['STM_THROUGHPUT_SAMPLE', 'SWITCH_STM_DEBUG_STATS'])
+        self.assertEqual(on(d), ['STM_THROUGHPUT_SAMPLE', 'SWITCH_STM_DEBUG_STATS'])
+        for f in ['SWITCH_STM', 'CONTENTION_INTENSITY', 'EPOCH_GC', 'STM_LATENCY_PROFILE',
+                  'STM_THROUGHPUT_SAMPLE', 'SWITCH_STM_DEBUG_STATS', 'SWITCH_STM_METRIC_PROFILE',
+                  'SWITCH_STM_TIME_PROFILE']:
+            self.assertIn(f, d)               # every checked flag is listed, on or off
+        self.assertIsNone(ex.expected_stamp_flags_for(ex.build('E5', 'local')[0]))
+        self.assertIsNone(ex.expected_stamp_flags_for(
+            [r for r in ex.build('E4', 'local') if r.label == 'mcats'][0]))
+
+    def test_check_stamp_flags(self):
+        from scripts.revision import revlib
+        exp = revlib.expected_stamp_flags('switch_lafpc_CI', [])
+        good = SWITCH_INC + ['-DCONTENTION_INTENSITY', '-DEPOCH_GC']
+        # libstm's own -DSWITCH_STM_TIME_PROFILE (LIBSTM_CC) is not a STAMP line
+        self.assertEqual(rev_run.check_stamp_flags(stamp_log(good), exp), [])
+        p = rev_run.check_stamp_flags(stamp_log(good, ('../lib/thread.c', SWITCH_INC + ['-DEPOCH_GC'])), exp)
+        self.assertEqual(len(p), 1, p)
+        self.assertIn('-DCONTENTION_INTENSITY', p[0])
+        self.assertIn('missing', p[0])
+        self.assertIn('thread.c', p[0])
+        p = rev_run.check_stamp_flags(stamp_log(good + ['-DSWITCH_STM_TIME_PROFILE']), exp)
+        self.assertEqual(len(p), 1, p)
+        self.assertIn('-DSWITCH_STM_TIME_PROFILE', p[0])
+        self.assertIn('present', p[0])
+        p = rev_run.check_stamp_flags(stamp_log(SWITCH_INC), revlib.expected_stamp_flags('suicide', []))
+        self.assertEqual(len(p), 1, p)
+        self.assertIn('-DSWITCH_STM ', p[0] + ' ')
+        self.assertEqual(rev_run.check_stamp_flags(stamp_log([]), revlib.expected_stamp_flags('suicide', [])), [])
+        p = rev_run.check_stamp_flags(LIBSTM_CC + '\n', exp)
+        self.assertEqual(len(p), 1)
+        self.assertIn('no STAMP compile line', p[0])
+
+
+class BuilderChecksTest(unittest.TestCase):
+    """Builder with simulate_*, git and the rebuilt-binaries check faked out."""
+
+    def setUp(self):
+        from unittest import mock
+        self.tmp = tempfile.mkdtemp()
+        self.flags = SWITCH_INC + ['-DCONTENTION_INTENSITY']
+        self.diff = 'diff --git a/tinySTM/Makefile b/tinySTM/Makefile\n-x\n+y\n'
+        self.restores = 0
+        self.notes = []
+
+        def fake_simulate(**kw):
+            os.write(1, stamp_log(self.flags).encode())
+
+        def fake_restore():
+            self.restores += 1
+
+        self.patches = [mock.patch.object(ex.sf, 'simulate_switch_stm', fake_simulate),
+                        mock.patch.object(rev_run, 'restore_config_files', fake_restore),
+                        mock.patch.object(rev_run, '_check_rebuilt', lambda *a, **k: None),
+                        mock.patch.object(rev_run, 'git_config_diff', lambda: self.diff)]
+        for p in self.patches:
+            p.start()
+            self.addCleanup(p.stop)          # also when setUp fails below
+        self.run_ = ex.Run('switch_laf_CI', 'laf', True, 5, [], 'intruder',
+                           './intruder/intruder -a10 -l128 -n262144 -s1 -t', 32)
+        self.builder = rev_run.Builder(log=self.notes.append)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def build(self):
+        self.builder(self.run_.config_key, [self.run_], self.tmp)
+
+    def test_stamp_flags_checked_after_build(self):
+        self.build()
+        self.flags = SWITCH_INC                       # CI missing from STAMP
+        with self.assertRaises(rev_run.PhaseAborted) as cm:
+            self.build()
+        self.assertIn('-DCONTENTION_INTENSITY', str(cm.exception))
+        self.assertIn('build', str(cm.exception))
+        self.flags = SWITCH_INC + ['-DCONTENTION_INTENSITY']
+        self.build()                                  # only this build's part of the log counts
+
+    def test_config_diff_saved_before_first_restore(self):
+        self.build()
+        path = os.path.join(self.tmp, 'config_diff_before_restore.patch')
+        with open(path) as f:
+            self.assertEqual(f.read(), self.diff)
+        self.assertEqual(self.restores, 1)
+        self.assertTrue(any(path in n and 'tinySTM/Makefile' in n and 'param.h' not in n
+                            for n in self.notes), self.notes)
+        self.diff = 'diff --git a/x b/x\n'
+        self.build()                                  # not again within one invocation
+        with open(path) as f:
+            self.assertEqual(f.read(), 'diff --git a/tinySTM/Makefile b/tinySTM/Makefile\n-x\n+y\n')
+        self.assertEqual(self.restores, 2)
+        # a later invocation keeps the first file and writes a new one
+        rev_run.Builder(log=self.notes.append)(self.run_.config_key, [self.run_], self.tmp)
+        self.assertEqual(len([f for f in os.listdir(self.tmp) if f.startswith('config_diff')]), 2)
+
+    def test_no_file_for_clean_config(self):
+        self.diff = ''
+        self.build()
+        self.assertFalse([f for f in os.listdir(self.tmp) if f.startswith('config_diff')])
+
+
+class RunEpycOptionsTest(unittest.TestCase):
+    def test_options_passed_to_rev_run(self):
+        tmp = tempfile.mkdtemp()
+        try:
+            shutil.copy(os.path.join(ROOT, 'scripts', 'revision', 'run_epyc.sh'), tmp)
+            with open(os.path.join(tmp, 'rev_run.py'), 'w') as f:
+                f.write('import sys\nprint("ARGS " + " ".join(sys.argv[1:]))\n')
+            p = subprocess.run(['bash', os.path.join(tmp, 'run_epyc.sh'), '--only', 'E1,E6m4',
+                                '--allow-oversubscribe', '--max-consecutive-timeouts', '7',
+                                '--resume-across-commits', '--resume'],
+                               capture_output=True, text=True)
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            calls = [l[5:] for l in p.stdout.splitlines() if l.startswith('ARGS ')]
+            self.assertEqual(len(calls), 3, p.stdout)          # estimate + two phases
+            for c in calls:
+                toks = c.split()
+                self.assertIn('--allow-oversubscribe', toks)
+                self.assertIn('--resume-across-commits', toks)
+                self.assertIn('--resume', toks)
+                i = toks.index('--max-consecutive-timeouts')
+                self.assertEqual(toks[i + 1], '7')
+            p = subprocess.run(['bash', os.path.join(tmp, 'run_epyc.sh'), '--max-consecutive-timeouts'],
+                               capture_output=True, text=True)
+            self.assertEqual(p.returncode, 2)
+        finally:
+            shutil.rmtree(tmp)
+
+
+LSCPU_HYBRID = """CPU CORE    MAXMHZ
+  0    0 5500.0000
+  1    0 5500.0000
+  2    1 5500.0000
+  3    1 5500.0000
+  4    2 5800.0000
+  5    2 5800.0000
+  6    3 5800.0000
+  7    3 5800.0000
+  8    4 4300.0000
+  9    5 4300.0000
+"""
+LSCPU_EPYC = 'CPU CORE MAXMHZ\n' + ''.join(f'{c} {c % 4} 3700.0000\n' for c in range(8))
+LSCPU_NOMHZ = 'CPU CORE MAXMHZ\n0 0 -\n1 0 -\n2 1 -\n3 1 -\n'
+
+
+class PinTest(unittest.TestCase):
+    def test_cpusel_matches_run_all_rule(self):
+        from scripts.revision import cpusel
+        self.assertEqual(cpusel.pick(LSCPU_HYBRID), (4, 6))     # max-MAXMHZ group, other core
+        self.assertEqual(cpusel.pick(LSCPU_EPYC), (0, 1))       # CPU 4 is CPU 0's SMT sibling
+        self.assertEqual(cpusel.pick(LSCPU_NOMHZ), (0, 2))      # no MAXMHZ: all in one group
+        with open(os.path.join(ROOT, 'microbench', 'run_all.sh')) as f:
+            text = f.read()
+        self.assertIn('scripts/revision/cpusel.py', text)       # run_all.sh uses the same rule
+        self.assertNotIn('grp = [', text)
+
+    def test_cpusel_cli_as_run_all_calls_it(self):
+        p = subprocess.run([sys.executable, os.path.join(ROOT, 'scripts', 'revision', 'cpusel.py')],
+                           input=LSCPU_HYBRID, capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(p.stdout, '4 6\n')
+
+    def test_only_e6m4_is_pinned(self):
+        for exp in ex.EXPERIMENTS:
+            if exp in ('E4', 'E7') and not os.path.isdir(ex.MCATS_DIR):
+                continue
+            runs = ex.build(exp, 'local')
+            self.assertEqual({r.pinned for r in runs}, {exp == 'E6m4'}, exp)
+        self.assertTrue(all(r.threads == 1 for r in ex.build('E6m4', 'epyc')))
+
+    def test_execute_pins_with_taskset(self):
+        from unittest import mock
+        run = ex.build('E6m4', 'local')[0]
+        seen = []
+
+        def fake(cmd, cwd, env=None, timeout=rev_run.TIMEOUT):
+            seen.append(cmd)
+            return 'out', 'ok', 0.1
+
+        with mock.patch.object(rev_run, 'run_command', fake):
+            rev_run.execute(run, self.id(), pin_cpu=8)
+            rev_run.execute(run, self.id())
+        self.assertEqual(seen, ['taskset -c 8 ' + run.full_cmd, run.full_cmd])
+
+    def test_pin_cpu_for_phase(self):
+        from unittest import mock
+        from scripts.revision import cpusel
+        with mock.patch.object(cpusel, 'default_cpus', lambda: (8, 10)):
+            self.assertEqual(rev_run.pin_cpu_for(ex.build('E6m4', 'local')), 8)
+            self.assertIsNone(rev_run.pin_cpu_for(ex.build('E6m6', 'local')))
+
+    def test_dry_run_shows_pin(self):
+        p = subprocess.run([sys.executable, REV_RUN, 'E6m4', '--profile', 'local', '--dry-run'],
+                           cwd=ROOT, capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertRegex(p.stdout, r'pinned with taskset -c \d+')
 
 
 if __name__ == '__main__':

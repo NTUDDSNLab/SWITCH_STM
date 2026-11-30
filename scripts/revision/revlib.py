@@ -10,9 +10,14 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__fi
 
 POLICY_IDS = {'rnd': 0, 'seq': 1, 'laf': 2, 'maf': 3, 'rndpc': 4, 'lafpc': 5, 'lafb': 6}
 CONFIG_KEYS = ['SWITCH_STM', 'POLICY', 'CMAX', 'CI', 'CM', 'POLKA', 'SHRINK', 'ATS',
-               'DESIGN', 'LAT', 'TS', 'SWDBG']
+               'DESIGN', 'LAT', 'TS', 'SWDBG', 'TP', 'MP']
 EXTRA_KEYS = {'STM_LATENCY_PROFILE': 'LAT', 'STM_THROUGHPUT_SAMPLE': 'TS',
-              'SWITCH_STM_DEBUG_STATS': 'SWDBG'}
+              'SWITCH_STM_DEBUG_STATS': 'SWDBG', 'SWITCH_STM_METRIC_PROFILE': 'MP'}
+# -D flags whose presence on STAMP's compile lines follows from a run label and its extra flags
+# (rev_run.py checks the build log). SWITCH_STM_TIME_PROFILE is never on in rev_run builds.
+STAMP_CHECK_FLAGS = ['SWITCH_STM', 'CONTENTION_INTENSITY', 'EPOCH_GC', 'SHRINK_ENABLE',
+                     'SWITCH_STM_TIME_PROFILE', 'STM_LATENCY_PROFILE', 'STM_THROUGHPUT_SAMPLE',
+                     'SWITCH_STM_DEBUG_STATS', 'SWITCH_STM_METRIC_PROFILE']
 
 
 def _run(cmd, cwd=None):
@@ -71,7 +76,7 @@ def expected_config(label, cmax, extra):
     """Map a run label (e.g. 'switch_lafpc_CI') to the expected CONFIG keys."""
     d = {'SWITCH_STM': '0', 'POLICY': '-', 'CMAX': '-', 'CI': '0', 'CM': 'SUICIDE',
          'POLKA': '0', 'SHRINK': '0', 'ATS': '0', 'DESIGN': 'WBETL',
-         'LAT': '0', 'TS': '0', 'SWDBG': '0'}
+         'LAT': '0', 'TS': '0', 'SWDBG': '0', 'TP': '0', 'MP': '0'}
     parts = label.split('_')
     if parts[0] == 'switch':
         if len(parts) < 2 or parts[1] not in POLICY_IDS:
@@ -93,4 +98,20 @@ def expected_config(label, cmax, extra):
         raise ValueError(f"unknown label: {label}")
     for flag in extra:
         d[EXTRA_KEYS[flag]] = '1'
+    return d
+
+
+def expected_stamp_flags(label, extra):
+    """For each of STAMP_CHECK_FLAGS, whether STAMP's compile lines must carry -D<flag> (True)
+    or must not (False) for a run label: SWITCH_STM for switch labels, CONTENTION_INTENSITY for
+    _CI, EPOCH_GC for policies >= 4 (libstm's coroutine_t layout), SHRINK_ENABLE for shrink, and
+    the extra flags. ATS_ENABLE and CM_POLKA have no STAMP line."""
+    cfg = expected_config(label, 5, extra)          # ValueError for unknown labels or flags
+    d = {flag: False for flag in STAMP_CHECK_FLAGS}
+    d['SWITCH_STM'] = cfg['SWITCH_STM'] == '1'
+    d['CONTENTION_INTENSITY'] = cfg['CI'] == '1'
+    d['EPOCH_GC'] = d['SWITCH_STM'] and int(cfg['POLICY']) >= 4
+    d['SHRINK_ENABLE'] = cfg['SHRINK'] == '1'
+    for flag in extra:
+        d[flag] = True
     return d

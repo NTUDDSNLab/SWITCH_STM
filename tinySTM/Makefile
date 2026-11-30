@@ -98,8 +98,11 @@ DEFINES += -UCONTENTION_INTENSITY
 # SwitchSTM time profile enable
 ########################################################################
 
-# # DEFINES += -DSWITCH_STM_TIME_PROFILE
+# DEFINES += -DSWITCH_STM_TIME_PROFILE
 DEFINES += -USWITCH_STM_TIME_PROFILE
+# Metric profile: PSCR (post-switch commit rate) counters, simulation.py -profile
+# DEFINES += -DSWITCH_STM_METRIC_PROFILE
+DEFINES += -USWITCH_STM_METRIC_PROFILE
 
 ########################################################################
 #Enable polka
@@ -131,8 +134,8 @@ DEFINES += -USWITCH_STM_DEBUG_STATS
 # Enable ATS - Adaptive Transaction Scheduling
 ########################################################################
 
-DEFINES += -DATS_ENABLE
-# DEFINES += -UATS_ENABLE
+# DEFINES += -DATS_ENABLE
+DEFINES += -UATS_ENABLE
 
 ########################################################################
 # Enable irrevocable mode (required for using the library with a

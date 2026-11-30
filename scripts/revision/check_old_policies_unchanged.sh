@@ -6,6 +6,8 @@
 # tinySTM src/stm.c may differ only in lines matching /config/i (ruling R1: the
 # stm_print_config() call and declaration). stm.c is preprocessed with -DNDEBUG, as
 # libstm is built.
+# Guards against a vacuous PASS: the derived libstm and STAMP flags must both contain
+# -DSWITCH_STM and -DCONTENTION_INTENSITY, and no preprocessed output may be empty (exit 2).
 #
 # Usage: scripts/revision/check_old_policies_unchanged.sh [scratch_dir] [master_ref]
 #   scratch_dir: where master-wt/ and the working-tree copy go (default: mktemp -d)
@@ -68,6 +70,21 @@ if [ -z "$FLAGS" ]; then
 fi
 STM_DEFINES=$(sed -n 1p <<<"$FLAGS")
 STAMP_CFLAGS=$(sed -n 2p <<<"$FLAGS")
+has_token() { # word token
+  local t
+  for t in $1; do [ "$t" = "$2" ] && return 0; done
+  return 1
+}
+for want in -DSWITCH_STM -DCONTENTION_INTENSITY; do
+  for side in libstm STAMP; do
+    flags=$STM_DEFINES; [ "$side" = STAMP ] && flags=$STAMP_CFLAGS
+    if ! has_token "$flags" "$want"; then
+      echo "FAIL: the derived $side flags lack $want (the switch + CI configuration was not applied):"
+      echo "    $flags"
+      exit 2
+    fi
+  done
+done
 # STAMP: $(STM) and $(LIB) relative to the tree root; Defines.common.mk adds the rest.
 STAMP_CFLAGS=${STAMP_CFLAGS//\$(STM)/tinySTM}
 STAMP_FLAGS="-Wall -pthread -O3 -Istamp-master/lib $STAMP_CFLAGS"
@@ -102,6 +119,12 @@ for pol in 0 1 2 3; do
     t=$WT; [ "$side" = branch ] && t=$BR
     pp "$t" stamp-master/lib/thread.c "$STAMP_FLAGS" "$OUT/thread.$side.$pol.i" || { echo "FAIL: preprocessing thread.c ($side)"; exit 2; }
     pp "$t" tinySTM/src/stm.c "$STM_FLAGS" "$OUT/stm.$side.$pol.i" || { echo "FAIL: preprocessing stm.c ($side)"; exit 2; }
+    for f in "$OUT/thread.$side.$pol.i" "$OUT/stm.$side.$pol.i"; do
+      if [ ! -s "$f" ] || ! grep -q '[^[:space:]]' "$f"; then
+        echo "FAIL: empty preprocessed output $f"
+        exit 2
+      fi
+    done
   done
 
   if cmp -s "$OUT/thread.master.$pol.i" "$OUT/thread.branch.$pol.i"; then
