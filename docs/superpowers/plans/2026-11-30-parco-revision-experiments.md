@@ -119,7 +119,10 @@
 **Files:**
 - Modify: `tinySTM/src/stm.c`: define `stm_tx_predicted_conflict` under `#if defined(SWITCH_STM) && SCHEDULE_POLICY >= 4`.
 - Modify: `tinySTM/include/switch_table.h`: declare it under the same guard.
-- Modify: `tinySTM/src/switcher.h`: cases 4–6 inside `#if SCHEDULE_POLICY >= 4`, plus per-thread xorshift state and decision state.
+- Create: `tinySTM/src/switch_policy.c` (added to the libstm sources): the decision logic of policies 4–6, compiled **inside libstm** so that it uses libstm's `coroutine_t` layout (author's decision after E2 §4(h)). Per-thread xorshift state and decision state live here too.
+- Modify: `tinySTM/src/switcher.h`: inside `#if SCHEDULE_POLICY >= 4`, cases 4–6 are a single line, `return coroutine_policy_decide(ca, cur_decision);`. `switcher_init` gets the layout guard (below).
+- Modify: `tinySTM/src/switch_table.c` / `tinySTM/include/switch_table.h`: `size_t coroutine_t_size(void)` (returns libstm's `sizeof(coroutine_t)`), under `SCHEDULE_POLICY >= 4`.
+- Modify: `stamp-master/common/Makefile.stm`: add a commented line `# CFLAGS   += -DEPOCH_GC`. `simulate_switch_stm` turns it on only when the policy ID is ≥ 4, and both reset functions turn it off. Old policies 0–3 keep the published build exactly.
 - Modify: `tinySTM/src/stm_internal.h`: wrap the `#ifdef SWITCH_STM` block in `int_stm_prepare` (the `restart:` loop and the pred-set clearing, around line 1288) in `#if SCHEDULE_POLICY < 4`.
 - Modify: `simulation_function.py`: `SCHEDULE_POLICY_MAP` gains `'rndpc': 4, 'lafpc': 5, 'lafb': 6`, plus the log-name mapping.
 - Modify: `simulation.py`: add `-switch_{rndpc,lafpc,lafb}` and their `_CI` / `_TP` / `_CI_TP` flags.
@@ -130,8 +133,12 @@
 - Consumes: Task 2's `bypass` field, `switcher_note_decision`, and the `switch_dbg_*` counters.
 - Produces:
   - `int stm_tx_predicted_conflict(struct stm_tx *tx);` Returns 1 iff some entry in `tx->pred_r_set` or `tx->pred_w_set` (first `nb_entries`) satisfies `LOCK_GET_WRITE(ATOMIC_LOAD(entry->lock))`. Returns 0 for `tx == NULL`.
-  - `switcher_decide(ca, cur)` for policies 4–6, following spec §5 exactly. Ties go to the lower index. Never return a coroutine with `co->is_end == 1` while a live one exists. `lafb` forces the coroutine with the largest `bypass` once any `bypass >= SWITCH_BYPASS_LIMIT`.
-  - `switcher_stubs.h`: `coroutine_array_t *stub_make_array(int n)`, `void stub_set(coroutine_array_t*, int i, int abort_count, int is_end, int conflict)`, and a stub `stm_tx_predicted_conflict` that reads the `conflict` flag stored per index.
+  - `int coroutine_policy_decide(coroutine_array_t *ca, int cur);` in `switch_policy.c` for policies 4–6, following spec §5 exactly. Ties go to the lower index. Never return a coroutine with `co->is_end == 1` while a live one exists. `lafb` forces the coroutine with the largest `bypass` once any `bypass >= SWITCH_BYPASS_LIMIT`. It increments `switch_dbg_prechecks`, `switch_dbg_precheck_hits` and `switch_dbg_fallbacks` under `SWITCH_STM_DEBUG_STATS`.
+  - Layout guard in `switcher_init` (`SCHEDULE_POLICY >= 4` only): if `sizeof(coroutine_t) != coroutine_t_size()`, print `SwitchSTM: coroutine_t layout mismatch (caller <a> bytes, libstm <b> bytes)` to stderr and `exit(1)`.
+  - `switcher_stubs.h`: `coroutine_array_t *stub_make_array(int n)` (also sets the globals `cor_array` and `cur_cor`), `void stub_set(coroutine_array_t*, int i, int abort_count, int is_end, int conflict)`, and a stub `stm_tx_predicted_conflict` that reads the `conflict` flag stored per index. The test links `switch_policy.c` and the bypass bookkeeping from `switch_table.c` directly against the stubs (one layout, consistent by construction).
+- Notes:
+  - Task 2 moved the bypass bookkeeping into libstm (`coroutine_note_decision`, wrapped by `switcher_note_decision`). Read the Task 2 fix report for the exact names.
+  - The preprocessing check must compile `stm.c` with `-DNDEBUG`, as libstm is built.
 
 - [ ] **Step 1: Write failing C tests** in `test_switcher_decide.c`. The binary is compiled once per policy with `-DSCHEDULE_POLICY=<n> -DMAX_COR_PER_THREAD=<m>` (possible now that `param.h` uses `#ifndef`). It prints `ok`/`FAIL <name>` and exits non-zero on failure.
   - `lafpc_picks_min_nonconflicting`: aborts {3,1,2,0,5}, conflict {0,0,0,1,0} → 1.
@@ -152,7 +159,9 @@
   - It removes the worktree and exits non-zero on FAIL.
 - [ ] **Step 6: Run it.** Expected: `PASS` for all four policies.
 - [ ] **Step 7: Integration.** Build `-switch_lafpc_CI -swdbg`, `-switch_rndpc_CI -swdbg` and `-switch_lafb_CI -swdbg`; run intruder and yada at 32 threads.
+  - No layout-mismatch exit.
   - Every `resumes[i] > 0`, and `unswitchable_excl == 0`.
+  - A negative check: build `-switch_lafpc` with the STAMP `-DEPOCH_GC` line forced off. The run must exit with the layout-mismatch message.
   - `lafb`: `max_bypass <= 2*5 + 5 - 1 = 14`.
   - Every run completes, and its CONFIG line shows `POLICY` 4, 5 or 6.
 - [ ] **Step 8: Reset the configs, then commit.** Message: `Add rndpc/lafpc/lafb policies with switcher-side conflict precheck`.
@@ -326,8 +335,12 @@
 - Produces:
   - `experiments.py`:
     - `@dataclass Run(label: str, policy: str|None, ci: bool, cmax: int, extra: list[str], bench: str, cmd: str, threads: int)`
-    - `def build(exp: str, profile: str) -> list[Run]` for exp ∈ {`E1`,`E2`,`E3`,`E4`,`E5`,`E6abl`,`E6m4`,`E6m6`,`E7`}, profile ∈ {`local`,`epyc`}
-    - `RUNS = {'E1': 20, 'E2': 5, 'E3': 5, 'E4': 5, 'E6abl': 20, 'E6m4': 5, 'E6m6': 5, 'E7': 20}` for epyc; local uses 3 throughout
+    - `def build(exp: str, profile: str) -> list[Run]` for exp ∈ {`E1`,`E2`,`E3`,`E4`,`E5`,`E6abl`,`E6m4`,`E6m6`,`E7`,`E8`}, profile ∈ {`local`,`epyc`}
+    - **E8 (main-table rerun, author's decision after E2):** the 10 STAMP benchmarks × {`suicide`, `polka`, `shrink`, `ats`, `NEW_DEFAULT`}, at 128 threads (epyc) or 32 (local), `cmax = 5`.
+      - `NEW_DEFAULT: str = 'switch_lafpc_CI'` is a module constant, overridable with `rev_run.py --default-policy <label>`.
+      - Task 11 sets it from local E1 data.
+    - `RUNS = {'E8': 20, 'E1': 20, 'E2': 5, 'E3': 5, 'E4': 5, 'E6abl': 20, 'E6m4': 5, 'E6m6': 5, 'E7': 20}` for epyc; local uses 3 throughout
+    - `LONG_INPUTS` is imported from `scripts/revision/inputs.py` (created in Task 6)
     - configurations and benchmarks exactly as in spec §6 per experiment
     - `LONG_INPUTS: dict[str, str]` for intruder/vacation_high/genome; values initially `-n2097152` / `-t33554432` / `-n134217728`, tuned so that suicide ≥ 60 s at 128 threads (on EPYC; locally just check they run)
   - `rev_run.py <exp> --profile local|epyc [--runs N] [--resume] [--dry-run]`:
@@ -338,7 +351,7 @@
     - `--resume` counts complete runs per (label, bench, threads) and runs only the shortfall.
   - `def count_complete_runs(log_text: str, bench_cmd: str) -> int`: an `Executing:` block counts only if it contains `Time =` (or `Elapsed time:` for MCATS) and, for txbench, `verify: PASS`.
   - `run_epyc.sh [--dry-run] [--resume] [--only E3,E4]`:
-    - runs phases E1, E2, E3, E4, E5, E6abl, E6m4, E6m6, E7 in that order;
+    - runs phases E8, E1, E7, E3, E4, E2, E5, E6abl, E6m4, E6m6 in that order, so the main table finishes first;
     - timestamps each phase;
     - prints an estimate before starting: per-phase sum over runs of the median local time for that (config, bench), × 1.0 for the same thread count, plus 60 s per rebuild. Local times are read from `results/revision/*/<local-host>/`; with no local data it prints `unknown`.
 
@@ -346,6 +359,7 @@
   - `test_registry_counts`: `len(build('E1','epyc'))` = 14 configurations × 10 benchmarks; every run has `threads == 128` (epyc) / `32` (local).
   - `test_e1_labels`: the label set equals {`switch_<p>`, `switch_<p>_CI` for p in rnd, seq, laf, maf, rndpc, lafpc, lafb}.
   - `test_e6abl_cmax`: E6abl contains suicide, a cmax=1 `laf_CI` run, and cmax=5 `laf_CI` and `lafpc_CI` runs.
+  - `test_e8_main_table`: E8 has 5 labels × 10 benchmarks, and its switch label equals `NEW_DEFAULT`. `--default-policy switch_lafb_CI` changes it.
   - `test_resume_counts_only_complete_runs` (Review Focus 2/3): a log with 3 `Executing:` blocks, one lacking `Time =`, counts 2.
   - `test_dry_run_lists_commands`: `rev_run.py E1 --profile epyc --dry-run` exits 0, prints 140 command lines plus a configuration summary, and touches no files (check mtimes of the three config files).
 - [ ] **Step 2: Run** `python3 -m unittest tests.revision.test_runner -v`. Expected: FAIL.
@@ -380,7 +394,7 @@
     - txbench PASS;
     - M4 consistency. Per-abort Δ = (switch − suicide time) / aborts, from `E6m4` at each R+W, compared with m1(`aco_private_stack`, cmax=5) × 2 + m2(policy 2 or 5, cmax=5) + m3(`check_cold` + `copy_cold`, N=R+W). Within ±25% → PASS.
   - Steady-state metrics per run: the active span is the first to last TS where commits increase; report `tput_mid50` and `tput_last50` in commits/s. For MCATS, `calib_end_s` is the first time after which `max_admitted` stays within ±1 for 10 consecutive tuning cycles, else `NaN`.
-  - `plot_revision.py <csv_dir> --fig <name>` writes PNG and PDF for each name in {`e1_policies`, `e3_cdf`, `e3_table`, `e4_timeseries`, `e5_switch_costs`, `e6_heatmap`, `e6_ablation`, `e7_mcats`}. Use a colourblind-safe palette and the same label names as the paper (e.g. `switch_laf`).
+  - `plot_revision.py <csv_dir> --fig <name>` writes PNG and PDF for each name in {`e8_main_table`, `e1_policies`, `e3_cdf`, `e3_table`, `e4_timeseries`, `e5_switch_costs`, `e6_heatmap`, `e6_ablation`, `e7_mcats`}. `e8_main_table` is a CSV and LaTeX table in the layout of the paper's Table 2: mean time per benchmark × configuration, speedup of `NEW_DEFAULT` over each baseline, geomean, and failed-run counts. Use a colourblind-safe palette and the same label names as the paper (e.g. `switch_laf`).
 
 - [ ] **Step 1: Write failing tests**, using the fixtures:
   - `test_failed_run_detected` (Review Focus 2): a block with no `Time =` → `ok=False`, `fail_reason='no_time'`; a timeout block → `fail_reason='timeout'`.
@@ -417,6 +431,10 @@
   - `parse_revision.py` on every experiment.
 
   It ends by printing every `checks.csv` row plus the §8 summary. It exits non-zero if any check FAILs.
+- [ ] **Step 1b: Choose `NEW_DEFAULT`.**
+  - From local E1, take whichever of `switch_lafpc_CI` and `switch_lafb_CI` has the lower geomean execution time over the 10 benchmarks.
+  - A run that fails (crash or timeout) counts against its policy and is reported.
+  - Set `experiments.NEW_DEFAULT`, record the numbers and the choice in the validation report, and run local E8 with it.
 - [ ] **Step 2: Perturbation check (spec §8.7).** Compare E1-style suicide and `laf_CI` runs (10 benchmarks, 3 runs) with and without `-latency`, and with and without `-tput`. Expected: |geomean ratio − 1| ≤ 0.03 for each. If not, profile the hooks and fix them before continuing (e.g. replace `clock_gettime` with `rdtscp` in the latency hooks).
 - [ ] **Step 3: Run** `validate_local.sh`. Expected: exit 0. Investigate every FAIL with superpowers:systematic-debugging; do not loosen a check to make it pass.
 - [ ] **Step 4: Write `docs/revision/2026-12-local-validation.md`.** For each §8 item: PASS/FAIL, with numbers. Plus first-look findings that will matter for the paper:
@@ -437,3 +455,47 @@
   - the parse/plot commands.
 - [ ] **Step 6: Run** `run_epyc.sh --dry-run` locally. Expected: an estimate is shown (not `unknown`).
 - [ ] **Step 7: Commit.** Message: `Add local validation script, report and EPYC runbook`.
+
+---
+
+### Task 12: yada crash root cause (runs after Task 2, before Task 3)
+
+Added after E2. Under `laf`, yada intermittently fails with `mesh.c:229: TMmesh_insert: Assertion 'sharerPtr' failed`. It happens in 1 of 3 runs even without the debug flag, and in 0 of 12 maf/rnd runs (see `docs/revision/2026-12-e2-defect-verification.md` §4). The author wants the root cause found before any EPYC run.
+
+**Files:**
+- Create: `docs/revision/2026-12-yada-crash.md` (the report)
+- Create: `scripts/revision/repro_yada.sh`
+- Modify: only what the root cause requires (see Step 5).
+
+**Interfaces:**
+- Consumes: Task 1 config plumbing (`-cmax`, `-swdbg`); Task 2 counters; the E2 report.
+- Produces: `repro_yada.sh <label> <runs> [threads=32]`. It builds the label through `simulation.py`'s functions, runs yada (`benchmark_map['yada']`) `<runs>` times with `ulimit -c unlimited`, and prints `crashes=<k>/<runs>`. It keeps the core files and the stdout of the crashing runs under `results/revision/yada_crash/<host>/`.
+
+- [ ] **Step 1: Measure the baseline crash rate.** Run `repro_yada.sh` with 20 runs each, at 32 threads, for:
+  - `switch_laf`
+  - `switch_laf_CI`
+  - `switch_rnd`
+  - `switch_maf`
+  - `suicide`
+  - `switch_laf` built with the STAMP `-DEPOCH_GC` (layout-consistent build B)
+
+  Record a table. If fewer than 2 laf crashes appear in 20 runs, raise the runs to 60 before drawing conclusions.
+- [ ] **Step 2: Backtraces.** Run `gdb -batch -ex bt -ex "info threads"` on at least 3 cores (build with `-g` added to the STAMP and libstm `CFLAGS` for the debug builds only; do not commit that).
+- [ ] **Step 3: Hypotheses.** Follow superpowers:systematic-debugging; each hypothesis is ruled in or out by a specific experiment, recorded in the report. The candidates, in the order to try:
+  - (a) Per-thread state that is not coroutine-safe and is shared by the coroutines of one thread. Check the STAMP allocators and memory pools indexed by `thread_getId()`, yada's region, heap and work-queue objects, and `random` state. Interleaving at a yield inside `stm_rollback` would corrupt them.
+  - (b) The shared `static decision` race (§4(f)).
+  - (c) The layout mismatch (§4(h)). Build B is the control.
+  - (d) Epoch-GC reclamation with parked coroutines, each holding its own GC slot (`cur_cor->gc`).
+  - (e) A latent STM opacity issue exposed by long-parked coroutines.
+- [ ] **Step 4: Confirm the root cause** with a minimal change that drops the crash rate to 0 in 60 runs, against the Step 1 rate.
+- [ ] **Step 5: Decide whether to fix.**
+  - If the fix touches only new code, the harness, or STAMP application code, and leaves the preprocessed policy 0–3 switcher and libstm untouched, commit it, with the 60-run evidence in the report.
+  - If it changes libstm or the preprocessed policy 0–3 path, **do not commit the fix**. Put the patch in the report as a proposal and report DONE_WITH_CONCERNS; the controller decides.
+- [ ] **Step 6: Write the report** `docs/revision/2026-12-yada-crash.md`:
+  - the crash-rate table;
+  - the backtraces (trimmed);
+  - each hypothesis with its experiment and verdict;
+  - the root cause;
+  - the fix or proposed patch;
+  - what it implies for the published yada numbers, which were means over surviving runs if crashes were silently dropped by `tables/generate_csv.py` (check how it treats a missing time).
+- [ ] **Step 7: Restore the config files, then commit.** Message: `Investigate yada crash under laf` (plus `and fix ...` if Step 5 allowed a fix).

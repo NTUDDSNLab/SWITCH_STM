@@ -50,6 +50,13 @@ Anti-goals (would make this a failure even if it runs)
 | e | — | **Suspected starvation defect:** LAF/MAF only pick a coroutine with index above the first live one if `unswitchable == 0`, and the flag is only cleared when that coroutine is resumed. A coroutine whose check failed once is never chosen again until the drain phase. | verify (E2), fix in new policies (§5) |
 | f | — | `static int decision` in `switcher_decide` is shared by every thread of the translation unit (data race; `seq` becomes a global round robin) | verify via disassembly (E2); new policies use per-thread state |
 | g | `TM_THREAD_EXIT` drains the PCA | with `thread_barrier_exist` (genome, ssca2) `switcher_run` jumps to `delete_ca` and destroys unfinished coroutines | verify (E2) with genome's `Sequence matches gene` check and an unfinished-coroutine counter |
+| h | (found by E2) | libstm is built with `-DEPOCH_GC` but STAMP's `thread.c` is not, so `coroutine_t` has two layouts. The inlined `switcher_decide` reads `abort_count`/`unswitchable` from libstm's `gc` bytes, so the published laf/maf do not schedule by abort count. | see the decisions below |
+
+**E2 outcome and the author's decisions (2026-11-30).** §4(e), (f), (g) and the new (h) are confirmed. Details are in `docs/revision/2026-12-e2-defect-verification.md`.
+1. Policies 4–6 decide inside libstm (`switch_policy.c`), so they use libstm's layout. For policy ≥ 4 builds only, STAMP also gets `-DEPOCH_GC`, and `switcher_init` checks `sizeof(coroutine_t)` against libstm's value. Old policies 0–3 stay byte-identical to the published build.
+2. The paper's main results are rerun on EPYC with the new default policy (E8 below).
+3. §4(g) is documented in the paper as a limitation (thread-internal barriers stop switching; ssca2 never switches). No code change.
+4. The intermittent yada crash under laf gets a root-cause investigation before any EPYC run (plan Task 12).
 
 ## 5. New switching policies (author's decision: option B)
 
@@ -139,6 +146,11 @@ New STAMP-style app `stamp-master/txbench/` (with `Makefile.stm`, linked with `l
 - MCATS on the standard inputs at threads ∈ {1, 2, 4, 8, 16, 32 (local) / 128 (EPYC)}, with E4 sampling.
 - MCATS and suicide/`laf_CI` on **long** inputs (about 8× the work: larger `-n` for intruder, `-t` for vacation, `-n` for genome; exact values chosen so that suicide at 128 threads runs ≥ 60 s) at the maximum thread count.
 - The question is whether MCATS converges once calibration has time; report calibration-end time from E4.
+
+### E8: main-table rerun (author's decision after E2)
+- The 10 STAMP benchmarks × {suicide, polka, shrink, ats, new default}, `cmax = 5`, 128 threads (EPYC, 20 runs) or 32 threads (local).
+- The new default is whichever of `lafpc_CI` and `lafb_CI` has the lower local E1 geomean.
+- It replaces the data behind Table 2 and Figs. 6–9, because the published `switch_laf_CI` did not implement LAF (§4(h)). `run_epyc.sh` runs E8 first.
 
 ## 7. Scripts and layout
 
