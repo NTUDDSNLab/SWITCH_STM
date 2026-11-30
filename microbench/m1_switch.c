@@ -1,0 +1,191 @@
+/*
+ * M1: cost of one switch-like primitive, in ns and TSC cycles per operation.
+ *
+ * Variants (CSV variant, param):
+ *   call               0      call of an empty noinline function via a volatile pointer
+ *   cas                0      one uncontended lock cmpxchg
+ *   rand_call          0      one libc rand() (what policy 0 pays per decision)
+ *   aco_private_stack  cmax   one coroutine switch round trip (main resumes co[i], which yields
+ *                             straight back = 2 acosw context switches), round-robin over cmax
+ *                             coroutines. Each coroutine owns a separate aco_share_stack_new(0)
+ *                             (2 MB), exactly as coroutine_array_create/newCo do (one sstk per
+ *                             coroutine index), so aco never copies a stack.
+ *   aco_private_stack_depth / aco_shared_stack_depth   depth (0|4096|65536 bytes)
+ *                             as above with 2 coroutines, each yielding from `depth` bytes of
+ *                             live stack. "private": one stack each (no copy). "shared": both
+ *                             coroutines on ONE aco_share_stack, so each switch saves/restores
+ *                             `depth` bytes (libaco's stack-copy path; SwitchSTM does not use it).
+ *   sched_yield        0      one sched_yield() syscall (nothing else runnable on the CPU)
+ *   condvar_pingpong   0      one round trip A->B->A between two threads on two CPUs
+ *                             (pthread mutex + condvar): two kernel wake-ups
+ *   signal_self        0      pthread_kill(self, SIGUSR1) with a trivial handler: signal delivery
+ *                             and sigreturn (the PRESTO-style preemption primitive)
+ */
+#include "mb_common.h"
+#include <pthread.h>
+#include <signal.h>
+#include <string.h>
+#include "aco.h"
+
+static aco_t *main_co;
+
+/* ---- call / cas / rand ---- */
+static void nop_fn(void) { MB_COMPILER_BARRIER(); }
+static void (*volatile fp)(void) = nop_fn;
+
+static void bench_call(long n)
+{
+    for (long i = 0; i < n; i++)
+        fp();
+}
+
+static volatile unsigned long cas_word;
+static void bench_cas(long n)
+{
+    for (long i = 0; i < n; i++) {
+        unsigned long e = cas_word;
+        __atomic_compare_exchange_n(&cas_word, &e, e + 1, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    }
+}
+
+static void bench_rand(long n)
+{
+    int s = 0;
+    for (long i = 0; i < n; i++)
+        s += rand();
+    MB_SINK(s);
+}
+
+/* ---- libaco ---- */
+static size_t co_depth;
+
+static void __attribute__((noinline)) co_at_depth(size_t d)
+{
+    volatile char buf[d + 64];
+    memset((void *)buf, 1, d + 64); /* make the frame real and its pages present */
+    for (;;) {
+        MB_SINK(buf[d]);
+        aco_yield();
+    }
+}
+
+static void co_body(void) { co_at_depth(co_depth); }
+
+#define MAXCO 16
+static aco_t *cos[MAXCO];
+static int ncos;
+
+static void bench_resume(long n)
+{
+    int k = 0;
+    for (long i = 0; i < n; i++) {
+        aco_resume(cos[k]);
+        if (++k == ncos)
+            k = 0;
+    }
+}
+
+/* shared == 0: one stack per coroutine; shared != 0: all coroutines on one stack. */
+static void run_aco(const char *variant, long param, int count, int shared, size_t depth)
+{
+    co_depth = depth;
+    ncos = count;
+    aco_share_stack_t *sstk[MAXCO];
+    for (int i = 0; i < count; i++) {
+        sstk[i] = (shared && i) ? sstk[0] : aco_share_stack_new(0);
+        cos[i] = aco_create(main_co, sstk[i], 0, co_body, NULL);
+    }
+    mb_measure_emit("m1", variant, param, bench_resume);
+    for (int i = 0; i < count; i++) {
+        aco_destroy(cos[i]);
+        if (!(shared && i))
+            aco_share_stack_destroy(sstk[i]);
+    }
+}
+
+/* ---- kernel-level ---- */
+static void bench_sched_yield(long n)
+{
+    for (long i = 0; i < n; i++)
+        sched_yield();
+}
+
+static volatile sig_atomic_t sig_count;
+static void on_sig(int s) { (void)s; sig_count++; }
+static void bench_signal(long n)
+{
+    pthread_t self = pthread_self();
+    for (long i = 0; i < n; i++)
+        pthread_kill(self, SIGUSR1);
+}
+
+static pthread_mutex_t pp_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t pp_cv = PTHREAD_COND_INITIALIZER;
+static int pp_turn, pp_stop;
+
+static void *pp_partner(void *arg)
+{
+    mb_pin((int)(long)arg);
+    pthread_mutex_lock(&pp_mu);
+    for (;;) {
+        while (pp_turn != 1 && !pp_stop)
+            pthread_cond_wait(&pp_cv, &pp_mu);
+        if (pp_stop)
+            break;
+        pp_turn = 0;
+        pthread_cond_signal(&pp_cv);
+    }
+    pthread_mutex_unlock(&pp_mu);
+    return NULL;
+}
+
+static void bench_pingpong(long n)
+{
+    pthread_mutex_lock(&pp_mu);
+    for (long i = 0; i < n; i++) {
+        pp_turn = 1;
+        pthread_cond_signal(&pp_cv);
+        while (pp_turn != 0)
+            pthread_cond_wait(&pp_cv, &pp_mu);
+    }
+    pthread_mutex_unlock(&pp_mu);
+}
+
+int main(void)
+{
+    mb_init();
+    mb_measure_emit("m1", "call", 0, bench_call);
+    mb_measure_emit("m1", "cas", 0, bench_cas);
+    mb_measure_emit("m1", "rand_call", 0, bench_rand);
+
+    aco_thread_init(NULL);
+    main_co = aco_create(NULL, NULL, 0, NULL, NULL);
+    static const int cmaxs[] = {1, 2, 5, 9, 16};
+    for (unsigned i = 0; i < sizeof(cmaxs) / sizeof(cmaxs[0]); i++)
+        run_aco("aco_private_stack", cmaxs[i], cmaxs[i], 0, 0);
+    static const size_t depths[] = {0, 4096, 65536};
+    for (unsigned i = 0; i < 3; i++)
+        run_aco("aco_private_stack_depth", (long)depths[i], 2, 0, depths[i]);
+    for (unsigned i = 0; i < 3; i++)
+        run_aco("aco_shared_stack_depth", (long)depths[i], 2, 1, depths[i]);
+
+    mb_measure_emit("m1", "sched_yield", 0, bench_sched_yield);
+
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = on_sig;
+    sigaction(SIGUSR1, &sa, NULL);
+    mb_measure_emit("m1", "signal_self", 0, bench_signal);
+
+    int cpu2 = mb_env_int("MB_CPU2", mb_env_int("MB_CPU", 0) + 2);
+    fprintf(stderr, "# condvar_pingpong partner cpu=%d\n", cpu2);
+    pthread_t th;
+    pthread_create(&th, NULL, pp_partner, (void *)(long)cpu2);
+    mb_measure_emit("m1", "condvar_pingpong", 0, bench_pingpong);
+    pthread_mutex_lock(&pp_mu);
+    pp_stop = 1;
+    pthread_cond_signal(&pp_cv);
+    pthread_mutex_unlock(&pp_mu);
+    pthread_join(th, NULL);
+    return 0;
+}

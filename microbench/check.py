@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""Sanity assertions over a microbenchmark CSV (brief for Task 8, spec 6 E5).
+
+usage: check.py mb.csv
+CSV rows: MB,<bench>,<variant>,<param>,<median_ns>,<iqr_ns>,<median_cycles>
+"""
+import re
+import sys
+
+
+def load(path):
+    rows = {}
+    with open(path) as f:
+        for ln, line in enumerate(f, 1):
+            line = line.rstrip('\n')
+            if not line.startswith('MB,'):
+                continue
+            p = line.split(',')
+            if len(p) != 7 or p[1] not in ('m1', 'm2', 'm3', 'm5'):
+                raise SystemExit('FAIL: malformed row %d: %r' % (ln, line))
+            try:
+                rows[(p[1], p[2], int(p[3]))] = float(p[4])
+                float(p[5]), float(p[6])
+            except ValueError:
+                raise SystemExit('FAIL: non-numeric field in row %d: %r' % (ln, line))
+    return rows
+
+
+def main():
+    rows = load(sys.argv[1])
+    errs = []
+
+    def get(b, v, p):
+        if (b, v, p) not in rows:
+            errs.append('missing row %s,%s,%d' % (b, v, p))
+            return None
+        return rows[(b, v, p)]
+
+    def lt(name, a, b):
+        if a is None or b is None:
+            return
+        ok = a < b
+        print('%s %s: %.2f < %.2f' % ('ok  ' if ok else 'FAIL', name, a, b))
+        if not ok:
+            errs.append(name)
+
+    def rng(name, x, lo, hi):
+        if x is None:
+            return
+        ok = lo <= x <= hi
+        print('%s %s: %.2f in [%g, %g]' % ('ok  ' if ok else 'FAIL', name, x, lo, hi))
+        if not ok:
+            errs.append(name)
+
+    call, cas = get('m1', 'call', 0), get('m1', 'cas', 0)
+    p1, cv = get('m1', 'aco_private_stack', 1), get('m1', 'condvar_pingpong', 0)
+    sig = get('m1', 'signal_self', 0)
+    lt('call < cas', call, cas)
+    lt('cas < aco_private_stack(1)', cas, p1)
+    lt('aco_private_stack(1) < condvar_pingpong', p1, cv)
+    for c in (1, 2, 5, 9, 16):
+        lt('aco_private_stack(%d) < signal_self' % c, get('m1', 'aco_private_stack', c), sig)
+    for v in ('sched_yield', 'rand_call'):
+        get('m1', v, 0)
+    d = {}
+    for kind in ('private', 'shared'):
+        for dep in (0, 4096, 65536):
+            d[kind, dep] = get('m1', 'aco_%s_stack_depth' % kind, dep)
+    if d['private', 65536] and d['private', 0]:
+        rng('private depth 65536/0', d['private', 65536] / d['private', 0], 0, 1.5)
+    if d['shared', 65536] and d['shared', 0]:
+        r = d['shared', 65536] / d['shared', 0]
+        ok = r > 2
+        print('%s shared depth 65536/0: %.2f > 2' % ('ok  ' if ok else 'FAIL', r))
+        if not ok:
+            errs.append('shared depth ratio')
+    h64, h4096 = get('m3', 'check_hot', 64), get('m3', 'check_hot', 4096)
+    if h64 and h4096:
+        rng('m3 check_hot 4096/64', h4096 / h64, 20, 200)
+    for v in ('check_cold', 'copy_hot', 'copy_cold'):
+        for n in (64, 4096):
+            get('m3', v, n)
+    # R6 variants of m2
+    for c in sorted({k[2] for k in rows if k[0] == 'm2'}) or [5]:
+        for n in range(4):
+            get('m2', 'policy%d' % n, c)
+        for n in (4, 5, 6):
+            for h in (0, 50, 100):
+                get('m2', 'policy%d_hit%d' % (n, h), c)
+    # m5: vsz growth per extra coroutine per thread >= 2048 KB
+    cm = sorted({k[2] for k in rows if k[0] == 'm5'})
+    ths = sorted({int(m.group(1)) for k in rows if k[0] == 'm5'
+                  for m in [re.match(r'vsz_kb_threads(\d+)$', k[1])] if m})
+    if len(cm) < 2 or not ths:
+        errs.append('m5: need >= 2 cmax values and vsz_kb_threads<t> rows')
+    for t in ths:
+        for a, b in zip(cm, cm[1:]):
+            va, vb = get('m5', 'vsz_kb_threads%d' % t, a), get('m5', 'vsz_kb_threads%d' % t, b)
+            if va is None or vb is None:
+                continue
+            g = (vb - va) / ((b - a) * t)
+            ok = g >= 2048
+            print('%s m5 threads%d cmax %d->%d: %.0f KB per extra coroutine per thread (>= 2048)'
+                  % ('ok  ' if ok else 'FAIL', t, a, b, g))
+            if not ok:
+                errs.append('m5 vsz growth')
+    if errs:
+        print('CHECK FAILED: ' + '; '.join(errs))
+        sys.exit(1)
+    print('CHECK PASS')
+
+
+if __name__ == '__main__':
+    main()
