@@ -406,6 +406,58 @@ class McatsTest(unittest.TestCase):
         self.assertFalse(checks_of(P, 'genome'))
 
 
+    # Final review 2, I-1: whether MCATS adjusted its admission limit at all is a per-run fact
+    # the paper needs. The sampler's last column is the number of completed tuning cycles.
+    def tuning_tree(self):
+        rows = [(73, 0, 0), (10081, 4, 9), (20082, 10, 20)]
+        tail = 'Threads: 32\tElapsed time: 7.564180\\tCommits: 10\\tAborts: 20\\n'
+
+        def mcats(cmd, extras):
+            ts = ts_lines(rows, cpu=50, extras=extras)
+            return block(cmd, MCATS_CFG, tail + ts[0], *ts[1:], '\tThroughput: 3097250.009865')
+
+        lab = MCATS_YADA      # a benchmark whose expected conf is TX_PER_CYCLE=1000 with or without the MCATS tree
+        text = mcats(MCATS_CMD, [(8, 0), (9, 1), (9, 2)])            # tuned twice
+        text += mcats(lab, [(8, 0), (8, 0), (8, 0)])                  # never tuned
+        text += mcats(lab, [(8, 0), (8, 0), (7, 1)])                  # tuned once
+        text += mcats(lab, [(8, 0), (8, 0), (8, 0)])                  # never tuned
+        cfg = CFG['suicide'].replace('TS=0', 'TS=1')
+        sui = block(INTRUDER, cfg, 'Elapsed time    = 4.0 seconds', *ts_lines(rows, cpu=50),
+                    'committed: 10')
+        return TmpResults('E4', {'mcats_32.stm': text, 'suicide_32.stm': sui})
+
+    def test_tuning_cycles_column(self):
+        t = self.tuning_tree()
+        try:
+            P = t.parse()
+        finally:
+            t.cleanup()
+        mc = [r for r in P.runs if r['tag'] == 'mcats']
+        self.assertEqual([(r['bench'], r['tuning_cycles']) for r in mc],
+                         [('intruder', 2), ('yada', 0), ('yada', 1), ('yada', 0)])
+        sui = next(r for r in P.runs if r['tag'] == 'suicide')
+        self.assertIsNone(sui['tuning_cycles'])                       # not an MCATS run
+        self.assertIn('tuning_cycles', pr.RUN_COLS)
+
+    def test_untuned_runs_are_noted_not_failed(self):
+        t = self.tuning_tree()
+        out = os.path.join(t.root, 'csv')
+        try:
+            P = t.parse()
+            self.assertEqual(pr.untuned_notes(P.runs),
+                             ['NOTE mcats_untuned E4/fixhost yada t=32: no tuning cycle in 2 of 3 '
+                              'complete runs (the admission limit was never adjusted in those)'])
+            self.assertFalse([c for c in P.checks.rows() if 'untuned' in c['check']])
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+                pr.main([t.root, '--exp', 'E4', '--out', out])
+            self.assertIn('NOTE mcats_untuned E4/fixhost yada t=32', buf.getvalue())
+            rows = read_csv(os.path.join(out, 'runs.csv'))
+            self.assertEqual([r['tuning_cycles'] for r in rows if r['tag'] == 'mcats'], ['2', '0', '1', '0'])
+        finally:
+            t.cleanup()
+
+
 PSCR = ['DEBUG: PSCR Summary called', '-----------<< PROFILE >>-----------', 'Total Commit Time: 0 ms',
         'Total Abort Time:  0 ms', 'Total Wait Time:   0 ms', 'Total Switch Time: 0 ms',
         'Total Other Time:  11667 ms', 'Total Switch Count: 330', 'Total Commit After Switch: 152',
@@ -832,6 +884,8 @@ class FixtureTreeTest(unittest.TestCase):
             self.assertGreater(float(r['tput_last50']), 0)
         self.assertAlmostEqual(float(mc['settle_s']), 0.03004)
         self.assertEqual([r['calib_end_s'] for r in rows if r['tag'] != 'mcats'], ['', ''])
+        self.assertGreater(int(mc['tuning_cycles']), 0)
+        self.assertEqual([r['tuning_cycles'] for r in rows if r['tag'] != 'mcats'], ['', ''])
 
     def test_failures_table(self):
         rows = read_csv(os.path.join(self.out, 'failures.csv'))
@@ -966,6 +1020,46 @@ class PlotTest(unittest.TestCase):
         texts = [t.get_text() for ax in figs[0].axes for t in ax.texts]
         self.assertIn('1/3 settle,\nmedian 7.3 s', texts)
         self.assertFalse([t for t in texts if t.startswith('settles at')], texts)
+
+    def test_untuned_counts(self):
+        import pandas as pd
+        nan = float('nan')
+        runs = pd.DataFrame({
+            'tag': ['mcats'] * 6 + ['suicide'],
+            'bench': ['labyrinth'] * 3 + ['intruder'] * 3 + ['intruder'],
+            'threads': [16, 16, 8, 16, 16, 16, 16],
+            'ok': [True, True, True, True, False, True, True],
+            'tuning_cycles': [0, 0, 9, 0, 0, 40, nan]})
+        self.assertEqual(self.pl.untuned_counts(runs),
+                         {('labyrinth', 16): (2, 2), ('labyrinth', 8): (0, 1), ('intruder', 16): (1, 2)})
+        self.assertEqual(self.pl.untuned_counts(runs.drop(columns='tuning_cycles')), {})   # an older runs.csv
+
+    def test_e7_figure_marks_thread_counts_where_mcats_never_tuned(self):
+        # Final review 2, I-1: a point where no complete run finished a tuning cycle is a static
+        # admission limit, not adaptive MCATS, and the sweep must show which points those are.
+        import pandas as pd
+        from unittest import mock
+        d = os.path.join(self.tmp, 'e7_untuned')
+        shutil.copytree(self.csv, d)
+        runs = pd.read_csv(os.path.join(d, 'runs.csv'))
+        sweep = (runs['exp'] == 'E7') & (runs['tag'] == 'mcats') & (runs['bench'] == 'intruder')
+        self.assertEqual(sorted(runs[sweep]['threads']), [1, 2, 32])
+        runs.loc[sweep & (runs['threads'] == 1), 'tuning_cycles'] = 0           # never tuned
+        runs.loc[sweep & (runs['threads'] == 2), 'tuning_cycles'] = 0           # one of two tuned
+        extra = runs[sweep & (runs['threads'] == 2)].copy()
+        extra['run_id'] = extra['run_id'] + 'x'
+        extra['tuning_cycles'] = 5
+        pd.concat([runs, extra]).to_csv(os.path.join(d, 'runs.csv'), index=False)
+        figs = []
+        with mock.patch.object(self.pl, 'save', lambda fig, out, name: figs.append(fig) or []):
+            self.pl.e7_mcats(self.pl.Data(d), os.path.join(d, 'fig'))
+        ax = next(a for a in figs[0].axes if a.get_title() == 'intruder')
+        hollow = [l for l in ax.lines if l.get_gid() == 'mcats-untuned']
+        self.assertEqual(len(hollow), 1)
+        self.assertEqual(list(hollow[0].get_xdata()), [1])
+        self.assertIn('1/2 untuned', [t.get_text() for t in ax.texts])
+        other = next(a for a in figs[0].axes if a.get_title() == 'yada')
+        self.assertFalse([l for l in other.lines if l.get_gid() == 'mcats-untuned'])
 
     def test_mixed_thread_counts_need_a_choice(self):
         import pandas as pd

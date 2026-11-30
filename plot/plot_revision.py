@@ -738,6 +738,17 @@ def e6_ablation(D, out):
 # E7 MCATS
 # ---------------------------------------------------------------------------------------
 
+def untuned_counts(runs):
+    """{(bench, threads): (k, n)}: of the n complete MCATS runs whose tuning-cycle count is known
+    (runs.csv tuning_cycles), k finished no tuning cycle, so their admission limit never moved.
+    Empty for a runs.csv without the column."""
+    if 'tuning_cycles' not in runs.columns:
+        return {}
+    m = runs[(runs['tag'] == 'mcats') & runs['ok'] & runs['tuning_cycles'].notna()]
+    return {(b, int(t)): (int((g == 0).sum()), len(g))
+            for (b, t), g in m.groupby(['bench', 'threads'], sort=False)['tuning_cycles']}
+
+
 def settle_label(settle_s):
     """The E7 label of one long benchmark from the settle_s of its complete MCATS runs. NaN is
     a run that never settles, so the count of runs that do is part of the label: a median alone
@@ -767,12 +778,23 @@ def e7_mcats(D, out):
     fig = plt.figure(figsize=(7.2, 1.7 * nrow + (2.6 if has_long else 0) + 0.3))
     gs = fig.add_gridspec(nrow + (1 if has_long else 0), ncol, hspace=0.95, wspace=0.45,
                           height_ratios=[1] * nrow + ([1.7] if has_long else []))
+    untuned = untuned_counts(sweep_all)
     for k, b in enumerate(benches):
         ax = fig.add_subplot(gs[k // ncol, k % ncol])
         rb = sweep_all[sweep_all['bench'] == b]
         g = rb[rb['ok']].groupby('threads')['time_s'].agg(['mean', 'std'])
         ax.errorbar(g.index, g['mean'], yerr=g['std'].fillna(0), color=color('mcats'), marker='o',
                     capsize=1.5, elinewidth=0.6)
+        # I-1: a hollow marker where no complete run finished a tuning cycle; 'k/n untuned' where some did not
+        ut = {thr: untuned.get((b, int(thr)), (0, 0)) for thr in g.index}
+        never = [thr for thr in g.index if 0 < ut[thr][1] == ut[thr][0]]
+        if never:
+            ax.plot(never, [g['mean'][thr] for thr in never], linestyle='none', marker='o', zorder=3,
+                    markerfacecolor='white', markeredgecolor=color('mcats'), gid='mcats-untuned')
+        for thr, (k0, n) in ut.items():
+            if 0 < k0 < n:
+                ax.annotate(f'{k0}/{n} untuned', (thr, g['mean'][thr]), textcoords='offset points',
+                            xytext=(0, -9), ha='center', fontsize=5.5, color=INK)
         counted = rb[~rejected_mask(rb)]           # I1: CONFIG-mismatch blocks are not runs
         fails = counted[~counted['ok']].groupby('threads').size()
         for thr, n in fails.items():
@@ -819,7 +841,9 @@ def e7_mcats(D, out):
               'these times are instrumented and are not comparable with E1 or E8. Means over complete runs; '
               'failed runs (e.g. MCATS yada crashes) are counted on the points. "settles": start of the final '
               '+-1 max_admitted stretch of >= 10 tuning cycles (runs.csv settle_s); k/n = complete MCATS runs '
-              'that reach one, with the median over those k runs only.')
+              'that reach one, with the median over those k runs only. Hollow marker: no complete MCATS run at that '
+              'thread count finished a tuning cycle (runs.csv tuning_cycles = 0), so its admission limit stayed '
+              'at the initial value; "k/n untuned": k of n runs did not.')
     return save(fig, out, 'e7_mcats')
 
 

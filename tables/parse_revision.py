@@ -17,7 +17,9 @@ checks, M4) FAILs as 'not evaluated' when no run produced it. A requested experi
 a directory is an 'experiment' FAIL.
 
 Written into <csv_dir> (one file each, every requested experiment and host concatenated):
-  runs.csv      one row per 'Executing:' block, failed and rejected blocks included (ok, fail_reason)
+  runs.csv      one row per 'Executing:' block, failed and rejected blocks included (ok, fail_reason);
+                tuning_cycles: for an MCATS run with the sampler, how many tuning cycles it
+                completed (0 = its admission limit stayed at INITIAL_MAX_ADMITTED_TX)
   failures.csv  per (exp, host, tag, bench, threads): blocks, ok, failed by reason, required runs
   lat.csv       LAT_SUMMARY records (metric L/A/W/S; L and W in ns)
   lat_hist.csv  LAT_HIST buckets, with each bucket's value range [lo, hi]
@@ -72,7 +74,7 @@ EXPERIMENTS = list(ex.EXPERIMENTS)
 KEY_COLS = ['exp', 'host', 'label', 'tag', 'cmax', 'bench', 'threads', 'run_idx', 'run_id', 'ok']
 RUN_COLS = ['exp', 'host', 'label', 'tag', 'cmax', 'bench', 'threads', 'run_idx', 'time_s',
             'committed', 'aborted', 'ok', 'fail_reason', 'detail', 'tput_mid50', 'tput_last50',
-            'calib_end_s', 'settle_s', 'source', 'log', 'block', 'run_id', 'cmd']
+            'calib_end_s', 'settle_s', 'tuning_cycles', 'source', 'log', 'block', 'run_id', 'cmd']
 FAIL_COLS = ['exp', 'host', 'label', 'tag', 'cmax', 'bench', 'threads', 'required', 'n_blocks',
              'n_ok', 'n_failed', 'fail_rate', 'reasons']
 LAT_COLS = KEY_COLS + ['metric', 'n', 'mean', 'p50', 'p90', 'p99', 'p999', 'max']
@@ -619,6 +621,23 @@ class Checks:
         return out
 
 
+def untuned_notes(runs):
+    """One 'NOTE mcats_untuned ...' line per (exp, host, bench, threads) with complete MCATS runs
+    that finished no tuning cycle (runs.csv tuning_cycles = 0). Such a run measured a constant
+    admission limit, not adaptive MCATS. It is a property of MCATS and its configuration, not a
+    defect of the run, so it is a note and not a check (final review 2, I-1): with stmMCATS's own
+    confs it is certain wherever TX_PER_CYCLE < threads, because stm_init divides the two as
+    integers and a per-thread quota of 0 is never reached."""
+    groups = collections.OrderedDict()
+    for r in runs:
+        if r['ok'] and r.get('tuning_cycles') is not None:
+            groups.setdefault((r['exp'], r['host'], r['bench'], r['threads']), []).append(r['tuning_cycles'])
+    return [f'NOTE mcats_untuned {exp}/{host} {bench} t={threads}: no tuning cycle in '
+            f'{sum(1 for c in cyc if c == 0)} of {len(cyc)} complete runs (the admission limit was '
+            'never adjusted in those)'
+            for (exp, host, bench, threads), cyc in groups.items() if 0 in cyc]
+
+
 def classify(status, text, is_mcats, bench):
     """(ok, fail_reason, detail) from rev_run.block_status's status and the block text (R13).
     A wrong CONFIG wins; otherwise the program's own verdict (txbench verify: FAIL, 'Sequence
@@ -713,7 +732,8 @@ def parse_block(exp, host, logrel, block_no, cmd, text, label, cmax, threads, so
            'threads': threads, 'source': source, 'log': logrel, 'block': block_no,
            'run_id': f'{exp}/{host}/{logrel}#{block_no}', 'cmd': cmd,
            'time_s': None, 'committed': None, 'aborted': None,
-           'tput_mid50': None, 'tput_last50': None, 'calib_end_s': None, 'settle_s': None}
+           'tput_mid50': None, 'tput_last50': None, 'calib_end_s': None, 'settle_s': None,
+           'tuning_cycles': None}
     subj = subject_of(row)
     C = P.checks
     C.add('bench', f'{exp}/{host}/{logrel}', bench is not None,
@@ -854,6 +874,7 @@ def parse_block(exp, host, logrel, block_no, cmd, text, label, cmax, threads, so
                 mc = [(r[0], r[3], r[4]) for r in ts['rows']]
                 row['calib_end_s'] = calib_end(mc)
                 row['settle_s'] = settle(mc)
+                row['tuning_cycles'] = last[4]
         else:
             C.add('ts_last_committed', subj, False, f'{row["run_id"]}: ' + '; '.join(msgs))
     # SWDBG
@@ -1297,6 +1318,8 @@ def main(argv=None):
           + (f'; no directory for {" ".join(missing)}' if missing else ''))
     fails = [c for c in checks if c['verdict'] == 'FAIL']
     print(f'checks: {len(checks) - len(fails)} PASS, {len(fails)} FAIL; CSVs in {args.out}')
+    for line in untuned_notes(P.runs):
+        print(line)
     for c in fails:
         print(f"FAIL {c['check']} {c['subject']}: {c['detail']}", file=sys.stderr)
     return 1 if fails else 0
