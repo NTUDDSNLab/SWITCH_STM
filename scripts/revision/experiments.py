@@ -40,9 +40,12 @@ import simulation_function as sf  # noqa: E402
 from scripts.revision import mcats_run, revlib  # noqa: E402
 from scripts.revision.inputs import LONG_INPUTS  # noqa: E402
 
-# Switch label of the E8 main-table rerun. Task 11 sets it from the local E1 geomeans
-# (whichever of switch_lafpc_CI and switch_lafb_CI is faster); rev_run.py --default-policy
-# overrides it for one invocation.
+# Switch label of the E8 main-table rerun, set by Task 11 from the local E1 (i9-14900, 32 threads,
+# 3 runs; scripts/revision/choose_default.py): geomean over the 10 STAMP benchmarks of the median
+# execution time, switch_lafpc_CI 1.2958 s vs switch_lafb_CI 1.4052 s (ratio 1.085; 1.017 without
+# bayes, whose run-to-run spread is up to 173%), no failed runs in either. For policies 4-6, _CI
+# does not change behaviour (docs/revision/2026-12-local-validation.md). rev_run.py
+# --default-policy overrides it for one invocation.
 NEW_DEFAULT: str = 'switch_lafpc_CI'
 
 DEFAULT_CMAX = 5

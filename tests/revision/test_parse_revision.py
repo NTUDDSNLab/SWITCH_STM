@@ -520,6 +520,8 @@ class M4Test(unittest.TestCase):
         self.assertAlmostEqual(rel[('switch_lafpc_CI', 8)], 0.40, delta=0.002)
         m = next(m for m in P.m4 if (m['tag'], m['rw']) == ('switch_laf_CI', 2))
         self.assertEqual((m['n_r'], m['n_w'], m['aborts_switch_med'], m['n_switch']), (4.0, 3.0, 25165824, 2))
+        self.assertGreaterEqual(m['spread_switch'], 0.0)
+        self.assertGreaterEqual(m['spread_suicide'], 0.0)
         c = {c['subject']: c['verdict'] for c in checks_of(P, 'm4_consistency')}
         self.assertEqual(c['E6m4/fixhost/switch_lafpc_CI/txbench_rw8_F3'], 'FAIL')
 

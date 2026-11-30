@@ -85,8 +85,9 @@ M4_COLS = ['host', 'tag', 'policy', 'cmax', 'rw', 'r', 'w', 'n_r', 'n_w', 'n_che
            'm1_switch_ns', 'm2_decide_ns', 'm2_variant', 'm3_check_hot_ns', 'm3_copy_r_hot_ns',
            'm3_copy_w_hot_ns', 'm1_rand_ns', 'pred_hot_ns', 'm3_check_cold_ns',
            'm3_copy_r_cold_ns', 'm3_copy_w_cold_ns', 'pred_cold_ns', 't_switch_med_s',
-           't_suicide_med_s', 'aborts_switch_med', 'n_switch', 'n_suicide', 'delta_meas_ns',
-           'rel_err', 'verdict', 'note']
+           't_suicide_med_s', 'aborts_switch_med', 'n_switch', 'n_suicide', 'spread_switch',
+           'spread_suicide', 'delta_meas_ns', 'rel_err', 'verdict', 'note']
+M4_SPREAD_NOTE = 0.10        # (max - min) / median above this is noted (a transient slowdown?)
 META_COLS = ['exp', 'host', 'key', 'value']
 CHECK_COLS = ['check', 'subject', 'verdict', 'detail']
 META_KEYS = ['runner', 'profile', 'runs_required', 'new_default', 'yada_fix', 'yada_fix_mcats',
@@ -1177,6 +1178,8 @@ def m4_check(results, host, runs, P, mb_override=None, plan=None):
                 continue
             t_sw = statistics.median(r['time_s'] for r in sw)
             t_su = statistics.median(r['time_s'] for r in su)
+            spread_sw = (max(r['time_s'] for r in sw) - min(r['time_s'] for r in sw)) / t_sw
+            spread_su = (max(r['time_s'] for r in su) - min(r['time_s'] for r in su)) / t_su
             a_sw = statistics.median(r['aborted'] for r in sw if r['aborted'] is not None) \
                 if any(r['aborted'] is not None for r in sw) else None
             if not a_sw:
@@ -1189,9 +1192,14 @@ def m4_check(results, host, runs, P, mb_override=None, plan=None):
                 notes.append(f'aborted {a_sw:g} != F*T = {p["F"] * p["T"]}')
             if d['extrapolated']:
                 notes.append('m3 extrapolated: ' + ', '.join(d['extrapolated']))
+            for name, sp in (('switch', spread_sw), ('suicide', spread_su)):
+                if sp > M4_SPREAD_NOTE:
+                    notes.append(f'{name} runs spread {100 * sp:.0f}% (max-min)/median: a transient '
+                                 'slowdown hit part of the block? docs/revision/2026-12-m4-investigation.md')
             row = dict(d, host=host, tag=tag, policy=pid, cmax=cmax, rw=p['r'] + p['w'], r=p['r'],
                        w=p['w'], n_r=n_r, n_w=n_w, t_switch_med_s=t_sw, t_suicide_med_s=t_su,
                        aborts_switch_med=a_sw, n_switch=len(sw), n_suicide=len(su),
+                       spread_switch=spread_sw, spread_suicide=spread_su,
                        delta_meas_ns=delta, rel_err=rel, verdict='PASS' if passed else 'FAIL',
                        note='; '.join(notes))
             P.m4.append(row)
