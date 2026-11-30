@@ -38,6 +38,9 @@ extern __thread bool t_just_switched;
 #endif
 extern bool thread_barrier_exist;
 extern unsigned int switching_count;
+#ifdef STM_LATENCY_PROFILE
+extern __thread unsigned long switch_resume_seq; /* defined in libstm (switch_table.c) */
+#endif /* STM_LATENCY_PROFILE */
 
 #ifdef CONTENTION_INTENSITY
 extern __thread float contention_intensity;
@@ -188,6 +191,9 @@ switcher_run(coroutine_array_t** ca)
       breakdown_switch_tx_count++;
       t_just_switched = true;
       #endif 
+#ifdef STM_LATENCY_PROFILE
+      switch_resume_seq++;
+#endif /* STM_LATENCY_PROFILE */
       aco_resume(cur_cor->co);
       #ifdef SWITCH_STM_TIME_PROFILE  
       clock_gettime(CLOCK_MONOTONIC, &run_tx_end_time);
@@ -286,6 +292,9 @@ switcher_run(coroutine_array_t** ca)
          cur_cor->just_switched = true;
       }
       */
+#ifdef STM_LATENCY_PROFILE
+      switch_resume_seq++;
+#endif /* STM_LATENCY_PROFILE */
       aco_resume(cur_cor->co);
       #ifdef SWITCH_STM_TIME_PROFILE
       clock_gettime(CLOCK_MONOTONIC, &run_tx_end_time);

@@ -1,5 +1,8 @@
 #include "switch_table.h"
 #ifdef SWITCH_STM
+#ifdef STM_LATENCY_PROFILE
+__thread unsigned long switch_resume_seq = 0;
+#endif /* STM_LATENCY_PROFILE */
 /* ################################################################### *
  * SWITCH_TABLE INITIALIZATION
  * ################################################################### * */

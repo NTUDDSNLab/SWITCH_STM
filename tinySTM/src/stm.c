@@ -377,6 +377,55 @@ void stm_profiling_print_summary(void) {
 /*
  * Called once (from main) to initialize STM infrastructure.
  */
+#ifdef STM_LATENCY_PROFILE
+/* Per-thread L/A/W/S histograms. Each thread's set is allocated on first use and
+ * linked into a global list (under a mutex); it is never freed, so coroutines that
+ * call stm_exit_thread several times cannot double count. The atexit handler (run
+ * once, registered in stm_init) merges the list after all threads are done. */
+typedef struct stm_lat_set {
+  lat_hist_t *h[4];
+  struct stm_lat_set *next;
+} stm_lat_set_t;
+static stm_lat_set_t *stm_lat_sets = NULL;
+static pthread_mutex_t stm_lat_mutex = PTHREAD_MUTEX_INITIALIZER;
+static __thread stm_lat_set_t *stm_lat_mine = NULL;
+
+lat_hist_t **
+stm_lat_thread_hists(void)
+{
+  if (unlikely(stm_lat_mine == NULL)) {
+    stm_lat_set_t *s = (stm_lat_set_t *)xmalloc(sizeof(stm_lat_set_t));
+    for (int i = 0; i < 4; i++)
+      s->h[i] = (lat_hist_t *)calloc(1, lat_hist_sizeof());
+    pthread_mutex_lock(&stm_lat_mutex);
+    s->next = stm_lat_sets;
+    stm_lat_sets = s;
+    pthread_mutex_unlock(&stm_lat_mutex);
+    stm_lat_mine = s;
+  }
+  return stm_lat_mine->h;
+}
+
+static void
+stm_lat_print_summary(void)
+{
+  static const char *names[4] = { "L", "A", "W", "S" };
+  lat_hist_t *tot[4];
+  for (int i = 0; i < 4; i++)
+    tot[i] = (lat_hist_t *)calloc(1, lat_hist_sizeof());
+  pthread_mutex_lock(&stm_lat_mutex);
+  for (stm_lat_set_t *s = stm_lat_sets; s != NULL; s = s->next)
+    for (int i = 0; i < 4; i++)
+      lat_hist_merge(tot[i], s->h[i]);
+  pthread_mutex_unlock(&stm_lat_mutex);
+  for (int i = 0; i < 4; i++) {
+    lat_hist_print(stdout, names[i], tot[i]);
+    free(tot[i]);
+  }
+  fflush(stdout);
+}
+#endif /* STM_LATENCY_PROFILE */
+
 _CALLCONV void
 #if defined(SHRINK_ENABLE) || defined(ATS_ENABLE)
 stm_init(long numThread)
@@ -452,6 +501,9 @@ stm_init(void)
 #if defined(SWITCH_STM) && defined(SWITCH_STM_DEBUG_STATS)
   atexit(switch_dbg_print);
 #endif /* SWITCH_STM && SWITCH_STM_DEBUG_STATS */
+#ifdef STM_LATENCY_PROFILE
+  atexit(stm_lat_print_summary);
+#endif /* STM_LATENCY_PROFILE */
 
 #ifdef CM_POLKA
   if(stm_set_parameter("cm_policy", "polka") == 0) {

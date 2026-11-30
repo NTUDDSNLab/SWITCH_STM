@@ -31,3 +31,4 @@ stamp-master/yada/yada
 results/
 __pycache__/
 tests/switcher/build/
+tests/lat/build/

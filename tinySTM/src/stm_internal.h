@@ -484,6 +484,14 @@ typedef struct stm_tx {                 /* Transaction descriptor */
   struct timespec start_time;
   unsigned long long current_wait_time;
 #endif /* SWITCH_STM_TIME_PROFILE */
+#ifdef STM_LATENCY_PROFILE
+  uint64_t lat_start_ns;                /* first-attempt start of the current instance */
+  uint64_t lat_wait_ns;                 /* W: time suspended while another coroutine ran */
+  uint64_t lat_aborts;                  /* A */
+  uint64_t lat_susp;                    /* S */
+  uint64_t lat_yield_ns;                /* timestamp at the current yield */
+  unsigned long lat_saved_seq;          /* switch_resume_seq at the current yield */
+#endif /* STM_LATENCY_PROFILE */
 } stm_tx_t;
 
 /* This structure should be ordered by hot and cold variables */
@@ -561,6 +569,56 @@ extern __thread struct timespec profiling_start_time;
 #ifdef TM_STATISTICS3
 extern __thread long num_aborted;
 extern __thread long num_committed;
+
+#ifdef STM_LATENCY_PROFILE
+#include "lat_hist.h"
+#include <time.h>
+/* Per-thread histograms are allocated on first use and registered globally by
+ * stm_lat_thread_hists() (stm.c); stm_lat_print_summary() merges them at exit. */
+extern lat_hist_t **stm_lat_thread_hists(void);   /* array of 4: L, A, W, S */
+static INLINE uint64_t
+stm_lat_now(void)
+{
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+static INLINE void
+stm_lat_begin(stm_tx_t *tx)
+{
+  tx->lat_start_ns = stm_lat_now();
+  tx->lat_wait_ns = 0;
+  tx->lat_aborts = 0;
+  tx->lat_susp = 0;
+}
+static INLINE void
+stm_lat_commit(stm_tx_t *tx)
+{
+  lat_hist_t **h = stm_lat_thread_hists();
+  lat_hist_add(h[0], stm_lat_now() - tx->lat_start_ns);
+  lat_hist_add(h[1], tx->lat_aborts);
+  lat_hist_add(h[2], tx->lat_wait_ns);
+  lat_hist_add(h[3], tx->lat_susp);
+}
+#ifdef SWITCH_STM
+extern __thread unsigned long switch_resume_seq;
+static INLINE void
+stm_lat_yield_enter(stm_tx_t *tx)
+{
+  tx->lat_saved_seq = switch_resume_seq;
+  tx->lat_yield_ns = stm_lat_now();
+}
+/* Another coroutine ran in between iff the switcher resumed more than once. */
+static INLINE void
+stm_lat_yield_return(stm_tx_t *tx)
+{
+  if (switch_resume_seq - tx->lat_saved_seq > 1) {
+    tx->lat_wait_ns += stm_lat_now() - tx->lat_yield_ns;
+    tx->lat_susp++;
+  }
+}
+#endif /* SWITCH_STM */
+#endif /* STM_LATENCY_PROFILE */
 #endif /* TM_STATISTICS3 */
 
 #if CM == CM_MODULAR 
@@ -1329,7 +1387,13 @@ int_stm_prepare(stm_tx_t *tx)
         cur_cor->last_resumed_time = t_yield_end;
       }
 #endif /* SWITCH_STM_TIME_PROFILE */
+#ifdef STM_LATENCY_PROFILE
+      stm_lat_yield_enter(tx);
+#endif /* STM_LATENCY_PROFILE */
       aco_yield();
+#ifdef STM_LATENCY_PROFILE
+      stm_lat_yield_return(tx);
+#endif /* STM_LATENCY_PROFILE */
 #ifdef SWITCH_STM_TIME_PROFILE
       if (cur_cor) clock_gettime(CLOCK_MONOTONIC, &cur_cor->last_resumed_time);
 #endif
@@ -1638,6 +1702,9 @@ stm_rollback(stm_tx_t *tx, unsigned int reason)
   num_aborted++;
 #endif /* TM_STATISTICS3 */
 
+#ifdef STM_LATENCY_PROFILE
+  tx->lat_aborts++;
+#endif /* STM_LATENCY_PROFILE */
 #ifdef SWITCH_STM
   cur_cor->abort_count++;
 #ifdef CONTENTION_INTENSITY
@@ -1655,7 +1722,13 @@ stm_rollback(stm_tx_t *tx, unsigned int reason)
       cur_cor->acc_time += (unsigned long long)dt_yield;
     }
 #endif
+#ifdef STM_LATENCY_PROFILE
+    stm_lat_yield_enter(tx);
+#endif /* STM_LATENCY_PROFILE */
     aco_yield();
+#ifdef STM_LATENCY_PROFILE
+    stm_lat_yield_return(tx);
+#endif /* STM_LATENCY_PROFILE */
 #ifdef SWITCH_STM_TIME_PROFILE
     if (cur_cor) clock_gettime(CLOCK_MONOTONIC, &cur_cor->last_resumed_time);
 #endif
@@ -1982,6 +2055,10 @@ int_stm_start(stm_tx_t *tx, stm_tx_attr_t attr)
   if (tx->nesting++ > 0)
     return NULL;
 
+#ifdef STM_LATENCY_PROFILE
+  stm_lat_begin(tx);
+#endif /* STM_LATENCY_PROFILE */
+
 #ifdef ATS_ENABLE
 	if(tx->ContentionIntensity > 70)
 	{
@@ -2195,6 +2272,9 @@ int_stm_commit(stm_tx_t *tx)
 #ifdef TM_STATISTICS3
   num_committed++;
 #endif /* TM_STATISTICS3 */
+#ifdef STM_LATENCY_PROFILE
+  stm_lat_commit(tx);
+#endif /* STM_LATENCY_PROFILE */
 #ifdef SWITCH_STM
 
 #ifdef CONTENTION_INTENSITY
