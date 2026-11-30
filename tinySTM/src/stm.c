@@ -396,6 +396,8 @@ stm_init(void)
   if (_tinystm.initialized)
     return;
 
+  stm_print_config();
+
   PRINT_DEBUG("\tsizeof(word)=%d\n", (int)sizeof(stm_word_t));
 
   PRINT_DEBUG("\tVERSION_MAX=0x%lx\n", (unsigned long)VERSION_MAX);

@@ -61,6 +61,8 @@ extern __thread bool t_just_switched;
 #define WRITE_THROUGH                   2
 #define MODULAR                         3
 
+void stm_print_config(void);
+
 #ifndef DESIGN
 # define DESIGN                         WRITE_BACK_ETL
 #endif /* ! DESIGN */

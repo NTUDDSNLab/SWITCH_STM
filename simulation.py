@@ -69,8 +69,10 @@ parser.add_argument('-switch_maf_TP', action='store_true', help='[Configuration]
 parser.add_argument('-time_profile', action='store_true', help='[Configuration] Enable SWITCH_STM time profile')
 parser.add_argument('-profile', action='store_true', help='[Configuration] Enable both time breakdown and PSCR profiling')
 parser.add_argument('-rss', action='store_true', help='[Configuration] Measure memory usage with /usr/bin/time -v')
-
-
+parser.add_argument('-cmax', type=int, default=5, help='[Modifier] MAX_COR_PER_THREAD for switch configurations (default: 5)')
+parser.add_argument('-latency', action='store_true', help='[Modifier] Enable STM_LATENCY_PROFILE')
+parser.add_argument('-tput', action='store_true', help='[Modifier] Enable STM_THROUGHPUT_SAMPLE')
+parser.add_argument('-swdbg', action='store_true', help='[Modifier] Enable SWITCH_STM_DEBUG_STATS')
 
 
 simulation_times = parser.parse_args().simulation_times
@@ -92,40 +94,48 @@ print(f"simulation_times = {simulation_times}, threads_list = {threads_list}, lo
 # Check all true arguments and run the corresponding simulations
 args = parser.parse_args()
 
+extra = []
+if args.latency:
+    extra.append('STM_LATENCY_PROFILE')
+if args.tput:
+    extra.append('STM_THROUGHPUT_SAMPLE')
+if args.swdbg:
+    extra.append('SWITCH_STM_DEBUG_STATS')
+
 if args.suicide:
-    simulate_suicide(simulation_times, threads_list, log_path, TP=args.time_profile, benchmarks=benchmarks_list, RSS=args.rss)
+    simulate_suicide(simulation_times, threads_list, log_path, TP=args.time_profile, benchmarks=benchmarks_list, RSS=args.rss, extra_defines=extra)
 if args.polka:
-    simulate_polka(simulation_times, threads_list, log_path, TP=args.time_profile, benchmarks=benchmarks_list, RSS=args.rss)
+    simulate_polka(simulation_times, threads_list, log_path, TP=args.time_profile, benchmarks=benchmarks_list, RSS=args.rss, extra_defines=extra)
 if args.shrink:
-    simulate_shrink(simulation_times, threads_list, log_path, TP=args.time_profile, benchmarks=benchmarks_list, RSS=args.rss)
+    simulate_shrink(simulation_times, threads_list, log_path, TP=args.time_profile, benchmarks=benchmarks_list, RSS=args.rss, extra_defines=extra)
 if args.ats:
-    simulate_ats(simulation_times, threads_list, log_path, TP=args.time_profile, benchmarks=benchmarks_list, RSS=args.rss)
+    simulate_ats(simulation_times, threads_list, log_path, TP=args.time_profile, benchmarks=benchmarks_list, RSS=args.rss, extra_defines=extra)
 if args.switch_rnd:
-    simulate_switch_stm(simulation_times, threads_list, schedule_policy='rnd', CI=False, TP=args.time_profile or args.profile, PROFILE=args.profile, log_path=log_path, benchmarks=benchmarks_list, RSS=args.rss)
+    simulate_switch_stm(simulation_times, threads_list, schedule_policy='rnd', CI=False, TP=args.time_profile or args.profile, PROFILE=args.profile, log_path=log_path, benchmarks=benchmarks_list, RSS=args.rss, extra_defines=extra, cmax=args.cmax)
 if args.switch_rnd_CI:
-    simulate_switch_stm(simulation_times, threads_list, schedule_policy='rnd', CI=True, TP=args.time_profile or args.profile, PROFILE=args.profile, log_path=log_path, benchmarks=benchmarks_list, RSS=args.rss)
+    simulate_switch_stm(simulation_times, threads_list, schedule_policy='rnd', CI=True, TP=args.time_profile or args.profile, PROFILE=args.profile, log_path=log_path, benchmarks=benchmarks_list, RSS=args.rss, extra_defines=extra, cmax=args.cmax)
 if args.switch_rnd_CI_TP:
-    simulate_switch_stm(simulation_times, threads_list, schedule_policy='rnd', CI=True, TP=True, PROFILE=args.profile, log_path=log_path, benchmarks=benchmarks_list, RSS=args.rss)
+    simulate_switch_stm(simulation_times, threads_list, schedule_policy='rnd', CI=True, TP=True, PROFILE=args.profile, log_path=log_path, benchmarks=benchmarks_list, RSS=args.rss, extra_defines=extra, cmax=args.cmax)
 if args.switch_rnd_TP:
-    simulate_switch_stm(simulation_times, threads_list, schedule_policy='rnd', CI=False, TP=True, PROFILE=args.profile, log_path=log_path, benchmarks=benchmarks_list, RSS=args.rss)
+    simulate_switch_stm(simulation_times, threads_list, schedule_policy='rnd', CI=False, TP=True, PROFILE=args.profile, log_path=log_path, benchmarks=benchmarks_list, RSS=args.rss, extra_defines=extra, cmax=args.cmax)
 if args.switch_seq:
-    simulate_switch_stm(simulation_times, threads_list, schedule_policy='seq', CI=False, TP=args.time_profile or args.profile, PROFILE=args.profile, log_path=log_path, benchmarks=benchmarks_list, RSS=args.rss)
+    simulate_switch_stm(simulation_times, threads_list, schedule_policy='seq', CI=False, TP=args.time_profile or args.profile, PROFILE=args.profile, log_path=log_path, benchmarks=benchmarks_list, RSS=args.rss, extra_defines=extra, cmax=args.cmax)
 if args.switch_laf:
-    simulate_switch_stm(simulation_times, threads_list, schedule_policy='laf', CI=False, TP=args.time_profile or args.profile, PROFILE=args.profile, log_path=log_path, benchmarks=benchmarks_list, RSS=args.rss)
+    simulate_switch_stm(simulation_times, threads_list, schedule_policy='laf', CI=False, TP=args.time_profile or args.profile, PROFILE=args.profile, log_path=log_path, benchmarks=benchmarks_list, RSS=args.rss, extra_defines=extra, cmax=args.cmax)
 if args.switch_laf_CI:
-    simulate_switch_stm(simulation_times, threads_list, schedule_policy='laf', CI=True, TP=args.time_profile or args.profile, PROFILE=args.profile, log_path=log_path, benchmarks=benchmarks_list, RSS=args.rss)
+    simulate_switch_stm(simulation_times, threads_list, schedule_policy='laf', CI=True, TP=args.time_profile or args.profile, PROFILE=args.profile, log_path=log_path, benchmarks=benchmarks_list, RSS=args.rss, extra_defines=extra, cmax=args.cmax)
 if args.switch_laf_CI_TP:
-    simulate_switch_stm(simulation_times, threads_list, schedule_policy='laf', CI=True, TP=True, PROFILE=args.profile, log_path=log_path, benchmarks=benchmarks_list, RSS=args.rss)
+    simulate_switch_stm(simulation_times, threads_list, schedule_policy='laf', CI=True, TP=True, PROFILE=args.profile, log_path=log_path, benchmarks=benchmarks_list, RSS=args.rss, extra_defines=extra, cmax=args.cmax)
 if args.switch_laf_TP:
-    simulate_switch_stm(simulation_times, threads_list, schedule_policy='laf', CI=False, TP=True, PROFILE=args.profile, log_path=log_path, benchmarks=benchmarks_list, RSS=args.rss)
+    simulate_switch_stm(simulation_times, threads_list, schedule_policy='laf', CI=False, TP=True, PROFILE=args.profile, log_path=log_path, benchmarks=benchmarks_list, RSS=args.rss, extra_defines=extra, cmax=args.cmax)
 if args.switch_maf:
-    simulate_switch_stm(simulation_times, threads_list, schedule_policy='maf', CI=False, TP=args.time_profile or args.profile, PROFILE=args.profile, log_path=log_path, benchmarks=benchmarks_list, RSS=args.rss)
+    simulate_switch_stm(simulation_times, threads_list, schedule_policy='maf', CI=False, TP=args.time_profile or args.profile, PROFILE=args.profile, log_path=log_path, benchmarks=benchmarks_list, RSS=args.rss, extra_defines=extra, cmax=args.cmax)
 if args.switch_maf_CI:
-    simulate_switch_stm(simulation_times, threads_list, schedule_policy='maf', CI=True, TP=args.time_profile or args.profile, PROFILE=args.profile, log_path=log_path, benchmarks=benchmarks_list, RSS=args.rss)
+    simulate_switch_stm(simulation_times, threads_list, schedule_policy='maf', CI=True, TP=args.time_profile or args.profile, PROFILE=args.profile, log_path=log_path, benchmarks=benchmarks_list, RSS=args.rss, extra_defines=extra, cmax=args.cmax)
 if args.switch_maf_CI_TP:
-    simulate_switch_stm(simulation_times, threads_list, schedule_policy='maf', CI=True, TP=True, PROFILE=args.profile, log_path=log_path, benchmarks=benchmarks_list, RSS=args.rss)
+    simulate_switch_stm(simulation_times, threads_list, schedule_policy='maf', CI=True, TP=True, PROFILE=args.profile, log_path=log_path, benchmarks=benchmarks_list, RSS=args.rss, extra_defines=extra, cmax=args.cmax)
 if args.switch_maf_TP:
-    simulate_switch_stm(simulation_times, threads_list, schedule_policy='maf', CI=False, TP=True, PROFILE=args.profile, log_path=log_path, benchmarks=benchmarks_list, RSS=args.rss)
+    simulate_switch_stm(simulation_times, threads_list, schedule_policy='maf', CI=False, TP=True, PROFILE=args.profile, log_path=log_path, benchmarks=benchmarks_list, RSS=args.rss, extra_defines=extra, cmax=args.cmax)
 
 
 

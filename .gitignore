@@ -28,3 +28,5 @@ stamp-master/yada/yada
 # tables
 *.csv
 *.log
+results/
+__pycache__/

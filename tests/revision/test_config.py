@@ -1,0 +1,116 @@
+import os
+import re
+import shutil
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, ROOT)
+
+import simulation_function as sf  # noqa: E402
+from scripts.revision import revlib  # noqa: E402
+
+NEW_FLAGS = ['STM_LATENCY_PROFILE', 'STM_THROUGHPUT_SAMPLE', 'SWITCH_STM_DEBUG_STATS']
+
+
+def active(text, pattern):
+    return re.search(r'^' + pattern + r'\s*$', text, flags=re.MULTILINE) is not None
+
+
+class ConfigTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.mk = os.path.join(self.tmp, 'Makefile')
+        self.stm = os.path.join(self.tmp, 'Makefile.stm')
+        self.param = os.path.join(self.tmp, 'param.h')
+        shutil.copy(os.path.join(ROOT, 'tinySTM/Makefile'), self.mk)
+        shutil.copy(os.path.join(ROOT, 'stamp-master/common/Makefile.stm'), self.stm)
+        shutil.copy(os.path.join(ROOT, 'tinySTM/include/param.h'), self.param)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def read(self, p):
+        with open(p) as f:
+            return f.read()
+
+    def reset(self):
+        sf.reset_makefile_config_to_suicide(self.mk)
+        sf.reset_makefile_stm_config_to_suicide(self.stm)
+
+    def test_set_max_cor_rewrites_once(self):
+        before = self.read(self.param)
+        sf.set_max_cor(1, self.param)
+        after = self.read(self.param)
+        self.assertRegex(after, r'#\s*define\s+MAX_COR_PER_THREAD\s+1\b')
+        norm = lambda t: re.sub(r'(#\s*define\s+MAX_COR_PER_THREAD\s+)\d+', r'\1N', t)
+        self.assertEqual(norm(before), norm(after))
+        with open(self.param, 'w') as f:
+            f.write('nothing here\n')
+        with self.assertRaises(RuntimeError):
+            sf.set_max_cor(2, self.param)
+
+    def test_apply_extra_defines_toggles_both_files(self):
+        self.reset()
+        sf.apply_extra_defines(['STM_LATENCY_PROFILE'], self.mk, self.stm)
+        mk, stm = self.read(self.mk), self.read(self.stm)
+        self.assertTrue(active(mk, r'DEFINES\s*\+=\s*-DSTM_LATENCY_PROFILE'))
+        self.assertFalse(active(mk, r'DEFINES\s*\+=\s*-USTM_LATENCY_PROFILE'))
+        self.assertTrue(active(stm, r'CFLAGS\s*\+=\s*-DSTM_LATENCY_PROFILE'))
+        self.assertFalse(active(mk, r'DEFINES\s*\+=\s*-DSTM_THROUGHPUT_SAMPLE'))
+        self.reset()
+        mk, stm = self.read(self.mk), self.read(self.stm)
+        for f in NEW_FLAGS:
+            self.assertFalse(active(mk, r'DEFINES\s*\+=\s*-D' + f), f)
+            self.assertTrue(active(mk, r'DEFINES\s*\+=\s*-U' + f), f)
+            self.assertFalse(active(stm, r'CFLAGS\s*\+=\s*-D' + f), f)
+
+    def test_unknown_flag_rejected(self):
+        with self.assertRaises(ValueError):
+            sf.apply_extra_defines(['NOT_A_FLAG'], self.mk, self.stm)
+
+    def test_parse_config_line(self):
+        txt = ("x\nCONFIG: SWITCH_STM=1 POLICY=5 CMAX=5 CI=1 CM=SUICIDE POLKA=0 "
+               "SHRINK=0 ATS=0 DESIGN=WBETL LAT=0 TS=0 SWDBG=0\n")
+        d = revlib.parse_config_line(txt)
+        self.assertEqual(d['POLICY'], '5')
+        self.assertEqual(d['CMAX'], '5')
+        self.assertEqual(d['DESIGN'], 'WBETL')
+        self.assertEqual(len(d), 12)
+
+    def test_expected_config_switch_label(self):
+        d = revlib.expected_config('switch_lafpc_CI', 5, [])
+        self.assertEqual((d['POLICY'], d['CI'], d['SWITCH_STM'], d['CMAX']), ('5', '1', '1', '5'))
+        d = revlib.expected_config('suicide', 5, [])
+        self.assertEqual((d['SWITCH_STM'], d['POLICY'], d['CMAX']), ('0', '-', '-'))
+        d = revlib.expected_config('switch_laf', 5, ['STM_LATENCY_PROFILE'])
+        self.assertEqual((d['POLICY'], d['CI'], d['LAT'], d['TS']), ('2', '0', '1', '0'))
+
+    def test_configure_from_dirty_state(self):
+        with open(self.mk) as f:
+            c = f.read()
+        for f in ('SHRINK_ENABLE', 'SWITCH_STM_DEBUG_STATS'):
+            old = '# DEFINES += -D%s\nDEFINES += -U%s' % (f, f)
+            self.assertIn(old, c)
+            c = c.replace(old, 'DEFINES += -D%s\n# DEFINES += -U%s' % (f, f))
+        with open(self.mk, 'w') as f:
+            f.write(c)
+        self.reset()
+        sf.enable_switch_flags(True, self.mk, self.stm)
+        mk, stm = self.read(self.mk), self.read(self.stm)
+        on = sorted(re.findall(r'^DEFINES\s*\+=\s*-D(\w+)', mk, flags=re.MULTILINE))
+        self.assertIn('SWITCH_STM', on)
+        self.assertIn('CONTENTION_INTENSITY', on)
+        self.assertIn('CM', [re.match(r'\w+', x).group(0) for x in
+                              re.findall(r'^DEFINES\s*\+=\s*-D(CM=\w+)', mk, flags=re.MULTILINE)])
+        for bad in ['SHRINK_ENABLE', 'SWITCH_STM_DEBUG_STATS', 'ATS_ENABLE', 'CM_POLKA',
+                    'STM_LATENCY_PROFILE', 'STM_THROUGHPUT_SAMPLE', 'SWITCH_STM_TIME_PROFILE']:
+            self.assertNotIn(bad, on)
+        self.assertTrue(active(stm, r'CFLAGS\s*\+=\s*-I\$\(STM\)/libaco.*-DSWITCH_STM'))
+        self.assertTrue(active(stm, r'CFLAGS\s*\+=\s*-DCONTENTION_INTENSITY'))
+        self.assertFalse(active(stm, r'CFLAGS\s*\+=\s*-DSWITCH_STM_DEBUG_STATS'))
+
+
+if __name__ == '__main__':
+    unittest.main()

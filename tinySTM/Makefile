@@ -117,6 +117,17 @@ DEFINES += -UCM_POLKA
 DEFINES += -USHRINK_ENABLE
 
 ########################################################################
+# Revision instrumentation (off by default)
+########################################################################
+
+# DEFINES += -DSTM_LATENCY_PROFILE
+DEFINES += -USTM_LATENCY_PROFILE
+# DEFINES += -DSTM_THROUGHPUT_SAMPLE
+DEFINES += -USTM_THROUGHPUT_SAMPLE
+# DEFINES += -DSWITCH_STM_DEBUG_STATS
+DEFINES += -USWITCH_STM_DEBUG_STATS
+
+########################################################################
 # Enable ATS - Adaptive Transaction Scheduling
 ########################################################################
 
@@ -317,7 +328,7 @@ endif
 CPPFLAGS += -I$(SRCDIR) -I$(CORDIR) -I$(STAMPDIR)
 CPPFLAGS += $(DEFINES)
 
-MODULES := $(patsubst %.c,%.o,$(wildcard $(SRCDIR)/mod_*.c)) $(SRCDIR)/switch_table.o
+MODULES := $(patsubst %.c,%.o,$(wildcard $(SRCDIR)/mod_*.c)) $(SRCDIR)/switch_table.o $(SRCDIR)/stm_config.o
 
 .PHONY:	all doc test abi clean check
 
