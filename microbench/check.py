@@ -8,6 +8,12 @@ import re
 import sys
 
 
+CMAXES = [1, 2, 5, 9, 16]           # spec §6 E5, M2 and M5
+M5_THREADS = [1, 32, 128]           # spec §6 E5, M5
+M5_VARIANTS = ['vsz_kb', 'rss_kb', 'sstack_rss_kb', 'cor_heap_kb', 'sstack_vsz_kb', 'savestack_kb',
+               'coroutine_t_kb', 'tx_heap_kb', 'tx_rss_kb', 'tx_calc_kb']
+
+
 def load(path):
     rows = {}
     with open(path) as f:
@@ -82,19 +88,34 @@ def main():
             get('m3', v, n)
     lt('m3 check_hot 1 < 64', get('m3', 'check_hot', 1), h64)
     lt('m3 copy_hot 1 < 64', get('m3', 'copy_hot', 1), get('m3', 'copy_hot', 64))
-    # R6 variants of m2
-    for c in sorted({k[2] for k in rows if k[0] == 'm2'}) or [5]:
+    # R6 variants of m2, for every cmax of spec §6 E5 (cmax = 1 included, final review I4)
+    m2c = sorted({k[2] for k in rows if k[0] == 'm2'})
+    if m2c != CMAXES:
+        errs.append('m2: cmax values %s, expected %s' % (m2c, CMAXES))
+    for c in m2c or [5]:
         for n in range(4):
             get('m2', 'policy%d' % n, c)
         for n in (4, 5, 6):
             for h in (0, 50, 100):
                 get('m2', 'policy%d_hit%d' % (n, h), c)
-    # m5: vsz growth per extra coroutine per thread >= 2048 KB
+    # m5: threads {1, 32, 128} x cmax {1, 2, 5, 9, 16}, every part of the breakdown (I4)
     cm = sorted({k[2] for k in rows if k[0] == 'm5'})
     ths = sorted({int(m.group(1)) for k in rows if k[0] == 'm5'
                   for m in [re.match(r'vsz_kb_threads(\d+)$', k[1])] if m})
-    if len(cm) < 2 or not ths:
-        errs.append('m5: need >= 2 cmax values and vsz_kb_threads<t> rows')
+    if cm != CMAXES or ths != M5_THREADS:
+        errs.append('m5: cmax %s threads %s, expected %s x %s' % (cm, ths, CMAXES, M5_THREADS))
+    for t in ths:
+        for c in cm:
+            for v in M5_VARIANTS:
+                get('m5', '%s_threads%d' % (v, t), c)
+            # the allocation measured (malloc's count) is the computed size plus malloc overhead
+            h, calc = rows.get(('m5', 'tx_heap_kb_threads%d' % t, c)), rows.get(('m5', 'tx_calc_kb_threads%d' % t, c))
+            if h is not None and calc:
+                rng('m5 threads%d cmax %d tx heap measured/computed' % (t, c), h / calc, 1.0, 1.05)
+            sv = rows.get(('m5', 'sstack_vsz_kb_threads%d' % t, c))
+            if sv is not None:
+                rng('m5 threads%d cmax %d share stack reserved per coroutine (KB)' % (t, c),
+                    sv / (t * c), 2048, 2060)
     for t in ths:
         for a, b in zip(cm, cm[1:]):
             va, vb = get('m5', 'vsz_kb_threads%d' % t, a), get('m5', 'vsz_kb_threads%d' % t, b)

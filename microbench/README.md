@@ -35,11 +35,25 @@ and frequency scaling add noise: IQR/median should stay under 10% (spec 8.9).
 | m1 | `sched_yield` | one `sched_yield()` syscall, nothing else runnable |
 | m1 | `condvar_pingpong` | one round trip between two pinned threads (mutex + condvar): two kernel wake-ups |
 | m1 | `signal_self` | `pthread_kill(self, SIGUSR1)`, trivial handler: delivery + sigreturn (PRESTO-style preemption primitive) |
-| m2 | `policy<n>` (n = 0..3), param = cmax | one `switcher_decide()` |
+| m2 | `policy<n>` (n = 0..3), param = cmax (1, 2, 5, 9, 16) | one `switcher_decide()` |
 | m2 | `policy<n>_hit<0\|50\|100>` (n = 4..6), param = cmax | one `switcher_decide()` + `switcher_note_decision()`; `hit` = percentage of the cmax stub conflict flags that are 1 |
 | m3 | `check_hot`, `check_cold` (N = 1, 4, 16, 64, 256, 1024, 4096) | full no-conflict scan of `pred_r_set` and `pred_w_set`, N entries each (2N lock loads) |
 | m3 | `copy_hot`, `copy_cold` (N) | copy of N write-set entries into `pred_w_set` |
-| m5 | `vsz_kb_threads<t>`, `rss_kb_threads<t>`, param = cmax | **KB** (not ns) added by t threads each building a coroutine array of cmax coroutines; value in the `median_ns`/`iqr_ns` columns, cycles = 0 |
+| m5 | `<part>_threads<t>` (t = 1, 32, 128), param = cmax (1, 2, 5, 9, 16) | **KB** (not ns) for t threads, each with cmax coroutines; value in the `median_ns`/`iqr_ns` columns, cycles = 0. Parts below |
+
+M5 parts (`<part>`), all totals over the t threads:
+
+| part | what | how |
+|---|---|---|
+| `vsz_kb`, `rss_kb` | VSZ and RSS added by building the coroutine arrays and resuming every coroutine once | measured, `/proc/self/statm` |
+| `sstack_vsz_kb` | share stacks reserved: 2 MB + guard page = 2052 KB each, one per coroutine | exact: sum of libaco's `aco_share_stack_t.real_sz` |
+| `sstack_rss_kb` | share-stack pages resident (touched) | measured, `mincore()` over each stack mapping |
+| `savestack_kb` | libaco save stacks (64 B each; never grown, since no stack is shared) | exact: sum of `aco_t.save_stack.sz` |
+| `coroutine_t_kb` | the coroutine table | exact: t × cmax × `sizeof(coroutine_t)` |
+| `cor_heap_kb` | all heap of the arrays: save stacks, `coroutine_t`, `aco_t`s, share-stack descriptors, the array, malloc overhead | measured, `mallinfo2()` uordblks + hblkhd |
+| `tx_heap_kb` | per coroutine: transaction descriptor + read/write sets + pred sets, allocated as `int_stm_init_thread` does | measured, `mallinfo2()` |
+| `tx_rss_kb` | RSS those allocations add at init (the descriptor and malloc headers; the sets fill as transactions run) | measured, statm |
+| `tx_calc_kb` | the same allocation, **computed** | t × cmax × (`sizeof(stm_tx_t)` + `RW_SET_SIZE` × (`sizeof(r_entry_t)` + `sizeof(w_entry_t)` + 2 × `sizeof(pred_entry_t)`)) |
 
 ## Design notes
 
@@ -70,6 +84,29 @@ and frequency scaling add noise: IQR/median should stay under 10% (spec 8.9).
   rather than building the whole of SwitchSTM per cmax. This measures what SwitchSTM allocates
   per coroutine (2 MB stack + guard page = 2052 KB VSZ, one touched stack page of RSS, plus the
   `aco_t`) without rewriting the tracked Makefiles (CLAUDE.md) and without an STM benchmark in
-  the loop. Not counted: the per-coroutine `stm_tx` read/write sets (heap, allocated lazily by
-  libstm). The baseline is read after threads exist and each has made one malloc, so thread
-  stacks and glibc arenas cancel out.
+  the loop. It is built with `-DSCHEDULE_POLICY=5` (the `coroutine_t` layout of policies 4–6,
+  which adds `bypass`) and `-DEPOCH_GC` (libstm's layout). The baseline is read after the
+  threads exist and each has made one malloc, so thread stacks and glibc arenas cancel out. 128
+  threads run fine on a 32-thread machine (all pinned to `MB_CPU`): only memory is measured.
+* **m5's transaction part is real libstm code and sizes.** Every coroutine has its own
+  `stm_tx` (`tls_get_tx()` is `cur_cor->tx`), so each of a thread's cmax coroutines runs
+  `int_stm_init_thread` once. `m5_tx.c` makes the same allocations with the same allocator
+  (`xmalloc_aligned`): the descriptor, `RW_SET_SIZE` read-set and write-set entries, and the two
+  SWITCH_STM pred sets of `RW_SET_SIZE` entries (file and lines cited at its top). It includes
+  `tinySTM/src/stm_internal.h` and is compiled with libstm's own configuration: the active
+  `DEFINES +=` lines of `tinySTM/Makefile` (read by the Makefile, never rewritten; the
+  committed suicide state: `CM_SUICIDE`, `WRITE_BACK_ETL`, `IRREVOCABLE_ENABLED`, `EPOCH_GC`,
+  `TM_STATISTICS3`, ...) plus `-DSWITCH_STM`. So `sizeof(stm_tx_t)`, `RW_SET_SIZE` and the entry
+  sizes are the real ones; each binary prints them (`# m5 sizes ...` on stderr). On the i9 with
+  gcc 11.4: `sizeof(stm_tx_t)` = 376, `RW_SET_SIZE` = 4096, `r_entry_t` 16 B, `w_entry_t` 64 B,
+  `pred_entry_t` 8 B, so **393 592 B (384.4 KB) per coroutine**:
+
+      tx_calc_kb = t * cmax * (sizeof(stm_tx_t)
+                               + RW_SET_SIZE * (sizeof(r_entry_t) + sizeof(w_entry_t) + 2 * sizeof(pred_entry_t))) / 1024
+
+  `tx_heap_kb` measures the same allocation with `mallinfo2()` (bytes malloc handed out, all
+  arenas plus mmapped chunks); `check.py` requires measured/computed in [1.0, 1.05] (malloc's
+  alignment and headers). VSZ cannot attribute this part: a chunk below the mmap threshold
+  lands in a per-thread arena whose address space glibc reserves up front. RSS (`tx_rss_kb`)
+  is what init touches; the sets become resident as transactions fill them, up to
+  `tx_heap_kb` (more if a set grows past `RW_SET_SIZE`).

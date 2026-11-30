@@ -37,7 +37,7 @@ CSV="$OUT/mb.csv"; ERR="$OUT/mb.stderr"
 B="$HERE/build"
 run() { echo "== $*" >&2; "$@" >> "$CSV" 2>> "$ERR"; }
 run "$B/m1_switch"
-for p in 0 1 2 3 4 5 6; do for c in 2 5 9 16; do run "$B/m2_p${p}_c${c}"; done; done
+for p in 0 1 2 3 4 5 6; do for c in 1 2 5 9 16; do run "$B/m2_p${p}_c${c}"; done; done
 run "$B/m3_check"
 for c in 1 2 5 9 16; do run "$B/m5_c${c}"; done
 

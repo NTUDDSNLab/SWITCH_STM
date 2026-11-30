@@ -493,6 +493,34 @@ class M4Test(unittest.TestCase):
         with self.assertRaises(KeyError):
             pr.m4_predict(MB, 2, 9, 4.0, 3.0)                       # no cmax=9 rows
 
+    def test_mb_with_m2_cmax1_and_m5_parts(self):
+        # final review I4: M2 gains cmax 1, M5 gains threads 32/128 and its breakdown rows. The
+        # parser reads them (m5 in KB), and R18 still takes m2 at the run's cmax (5).
+        with open(os.path.join(FIX, 'mb_fixture.csv')) as f:
+            base = f.read()
+        extra = ['MB,m2,policy2,1,1.500,0.010,3.00', 'MB,m2,policy5_hit0,1,2.000,0.010,4.00']
+        for part in ('vsz_kb', 'rss_kb', 'sstack_vsz_kb', 'sstack_rss_kb', 'savestack_kb', 'coroutine_t_kb',
+                     'cor_heap_kb', 'tx_heap_kb', 'tx_rss_kb', 'tx_calc_kb'):
+            for t in (1, 32, 128):
+                extra += [f'MB,m5,{part}_threads{t},{c},{100.0 * t * c:.3f},0.000,0' for c in (1, 5)]
+        tmp = tempfile.mkdtemp()
+        try:
+            old, new = os.path.join(tmp, 'old.csv'), os.path.join(tmp, 'new.csv')
+            with open(old, 'w') as f:
+                f.write(base)
+            with open(new, 'w') as f:            # the old m5 rows (threads 1..16) replaced
+                f.write(''.join(l for l in base.splitlines(keepends=True) if not l.startswith('MB,m5,'))
+                        + '\n'.join(extra) + '\n')
+            mb0, _, p0 = pr.read_mb(old)
+            mb1, rows, p1 = pr.read_mb(new)
+        finally:
+            shutil.rmtree(tmp)
+        self.assertEqual((p0, p1), ([], []))
+        self.assertEqual({r['unit'] for r in rows if r['bench'] == 'm5'}, {'KB'})
+        self.assertEqual(mb1[('m5', 'tx_calc_kb_threads128', '5')], 64000.0)
+        for pid in (2, 5):
+            self.assertEqual(pr.m4_predict(mb1, pid, 5, 4.0, 3.0), pr.m4_predict(mb0, pid, 5, 4.0, 3.0))
+
     def test_interp_loglog(self):
         pts = {64.0: 37.237, 256.0: 112.714}
         v, x = pr.interp_loglog(pts, 128.0)

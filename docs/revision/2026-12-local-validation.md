@@ -342,6 +342,11 @@ At 1 thread, the end-to-end cost per abort is:
 
 Per abort, that is 0.2–1.0× the cost of the suicide retry it replaces (40 / 90 / 266 / 994 ns).
 
+The local E5 data (`results/revision/E5/Skysail/mb.csv`) predates the final-review fix I4
+(ruling R31): its M5 table covers 1–16 threads with no breakdown into share stacks, save stacks,
+`coroutine_t` and transaction state, and its M2 has no cmax = 1, so M5 and M2 must be taken from
+an E5 run made after that fix.
+
 ## First look at the data (local 32-thread data, not for the paper)
 
 ### E1: old vs new policies
