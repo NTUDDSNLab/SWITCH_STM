@@ -797,13 +797,18 @@ def e7_mcats(D, out):
                             xytext=(0, -9), ha='center', fontsize=5.5, color=INK)
         counted = rb[~rejected_mask(rb)]           # I1: CONFIG-mismatch blocks are not runs
         fails = counted[~counted['ok']].groupby('threads').size()
-        for thr, n in fails.items():
+        for thr, n in ({} if g.empty else fails).items():
             tot = int((counted['threads'] == thr).sum())
             yv = g['mean'].get(thr, np.nan)
             ax.annotate(f'{n}/{tot} failed', (thr, yv if not np.isnan(yv) else ax.get_ylim()[1]),
                         textcoords='offset points', xytext=(0, 6), ha='center', fontsize=5.5, color=INK)
         ax.set_xscale('log', base=2)
-        ax.set_xticks(sorted(rb['threads'].unique()), [str(x) for x in sorted(rb['threads'].unique())])
+        thr_all = sorted(rb['threads'].unique())
+        if g.empty:                # nothing to autoscale a log axis on: give it the sweep's range
+            ax.set_xlim(thr_all[0] / 1.5, thr_all[-1] * 1.5)
+            ax.text(0.5, 0.5, f'no complete run\n({int(fails.sum())} failed, {len(rb) - len(counted)} rejected)',
+                    transform=ax.transAxes, ha='center', va='center', fontsize=5.5, color=INK)
+        ax.set_xticks(thr_all, [str(x) for x in thr_all])
         ax.set_title(b, fontsize=7.5)
         ax.set_ylim(bottom=0)
         if k % ncol == 0:

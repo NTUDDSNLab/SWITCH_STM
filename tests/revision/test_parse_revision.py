@@ -1061,6 +1061,32 @@ class PlotTest(unittest.TestCase):
         other = next(a for a in figs[0].axes if a.get_title() == 'yada')
         self.assertFalse([l for l in other.lines if l.get_gid() == 'mcats-untuned'])
 
+    def test_e7_figure_survives_a_benchmark_without_a_complete_mcats_run(self):
+        # A sweep panel with no complete run (every block rejected or failed, as the local bayes and
+        # labyrinth blocks are after R30) has nothing to put on its log axis; the figure must still
+        # be written, with the failures counted on that panel.
+        import pandas as pd
+        d = os.path.join(self.tmp, 'e7_empty_panel')
+        shutil.copytree(self.csv, d)
+        runs = pd.read_csv(os.path.join(d, 'runs.csv'))
+        yada = (runs['exp'] == 'E7') & (runs['tag'] == 'mcats') & (runs['bench'] == 'yada')
+        self.assertEqual(int(yada.sum()), 3)
+        runs.loc[yada, 'ok'] = False
+        runs.loc[yada, 'fail_reason'] = 'crash'
+        runs.loc[yada, 'time_s'] = float('nan')
+        runs.to_csv(os.path.join(d, 'runs.csv'), index=False)
+        out = os.path.join(d, 'fig')
+        p = subprocess.run([sys.executable, PLOTTER, d, '--fig', 'e7_mcats', '--out', out],
+                           capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr[-600:])
+        self.assertTrue(os.path.getsize(os.path.join(out, 'e7_mcats.pdf')) > 0)
+        from unittest import mock
+        figs = []
+        with mock.patch.object(self.pl, 'save', lambda fig, out, name: figs.append(fig) or []):
+            self.pl.e7_mcats(self.pl.Data(d), out)
+        ax = next(a for a in figs[0].axes if a.get_title() == 'yada')
+        self.assertEqual([t.get_text() for t in ax.texts], ['no complete run\n(3 failed, 0 rejected)'])
+
     def test_mixed_thread_counts_need_a_choice(self):
         import pandas as pd
         mixed = os.path.join(self.tmp, 'mixed')
