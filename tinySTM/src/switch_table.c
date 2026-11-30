@@ -107,6 +107,30 @@ int coroutine_index_get(coroutine_t* c)
     return c->index;
 }
 
+#if SCHEDULE_POLICY >= 4 || defined(SWITCH_STM_DEBUG_STATS)
+#ifdef SWITCH_STM_DEBUG_STATS
+static __thread unsigned long switch_dbg_max_bypass = 0;
+#endif /* SWITCH_STM_DEBUG_STATS */
+
+/* Called (through switcher_note_decision) right after every switcher_decide.
+ * A live coroutine that was not chosen gets bypass + 1, the chosen one is reset to 0. */
+void coroutine_note_decision(coroutine_array_t* ca, int chosen)
+{
+    for (int i = 0; i < MAX_COR_PER_THREAD; i++) {
+        coroutine_t *c = &ca->array[i];
+        if (i == chosen) {
+            c->bypass = 0;
+        } else if (c->co != NULL && c->co->is_end == 0) {
+            c->bypass++;
+#ifdef SWITCH_STM_DEBUG_STATS
+            if ((unsigned long)c->bypass > switch_dbg_max_bypass)
+                switch_dbg_max_bypass = (unsigned long)c->bypass;
+#endif /* SWITCH_STM_DEBUG_STATS */
+        }
+    }
+}
+#endif /* SCHEDULE_POLICY >= 4 || SWITCH_STM_DEBUG_STATS */
+
 #ifdef SWITCH_STM_DEBUG_STATS
 /* ################################################################### *
  * SWITCHER DEBUG COUNTERS (E2)
@@ -114,7 +138,6 @@ int coroutine_index_get(coroutine_t* c)
 /* Per thread; reset after each merge (switcher_run may run more than once per thread). */
 static __thread unsigned long switch_dbg_resumes[MAX_COR_PER_THREAD];
 static __thread unsigned long switch_dbg_unswitchable_excl;
-__thread unsigned long switch_dbg_max_bypass = 0;
 static __thread unsigned long switch_dbg_destroyed_unfinished;
 __thread unsigned long switch_dbg_prechecks = 0;
 __thread unsigned long switch_dbg_precheck_hits = 0;
@@ -129,8 +152,8 @@ static unsigned long g_switch_dbg_prechecks;
 static unsigned long g_switch_dbg_precheck_hits;
 static unsigned long g_switch_dbg_fallbacks;
 
-/* Called right after switcher_note_decision(ca, chosen). max_bypass is updated inside
- * switcher_note_decision (see the layout note there), not here.
+/* Called right after switcher_note_decision(ca, chosen). max_bypass is updated in
+ * coroutine_note_decision, not here.
  * NOTE: this function reads coroutine fields with libstm's coroutine_t layout. When it is
  * called from STAMP's thread.c built without EPOCH_GC, the inlined switcher_decide saw a
  * different layout, so unswitchable_excl then reflects the true runtime field values, not

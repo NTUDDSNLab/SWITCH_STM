@@ -61,13 +61,17 @@ coroutine_t* coroutine_array_get(coroutine_array_t* ca, int cor_index);
 
 int coroutine_index_get(coroutine_t* c);
 
+#if SCHEDULE_POLICY >= 4 || defined(SWITCH_STM_DEBUG_STATS)
+/* Bypass bookkeeping after a decision, done in libstm's coroutine_t layout. */
+void coroutine_note_decision(coroutine_array_t* ca, int chosen);
+#endif /* SCHEDULE_POLICY >= 4 || SWITCH_STM_DEBUG_STATS */
+
 #ifdef SWITCH_STM_DEBUG_STATS
 /* ################################################################### *
  * Switcher debug counters (E2). Per thread, merged into globals at the
  * end of switcher_run, printed once at exit as one "SWDBG" line.
  * ################################################################### * */
 extern __thread unsigned long switch_dbg_prechecks, switch_dbg_precheck_hits, switch_dbg_fallbacks;
-extern __thread unsigned long switch_dbg_max_bypass;  /* updated by switcher_note_decision */
 
 void switch_dbg_on_decision(coroutine_array_t *ca, int chosen, int cur);
 

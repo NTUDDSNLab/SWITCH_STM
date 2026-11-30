@@ -7,7 +7,7 @@ Raw logs: `results/revision/E2/Skysail/` (not in git).
 ## Read first
 
 1. **§4(g) is CONFIRMED.** In every genome and ssca2 run (laf, 32 threads, 3+3 runs, both builds), `destroyed_unfinished = 128`, which is 4 coroutines per thread × 32 threads. `switcher_run` destroys every coroutine except the one that finished. genome still prints `Sequence matches gene: yes` in all 6 runs, so this measurement shows no wrong output, but the published genome and ssca2 SwitchSTM numbers do not measure the drained PCA that the paper describes (details in §3).
-2. **NEW defect found (call it §4(h)): `coroutine_t` has two different memory layouts in the published binaries.** libstm is compiled with `-DEPOCH_GC`, but STAMP's `lib/thread.c` is not (`stamp-master/common/Makefile.stm` never passes it). `coroutine_t` contains `#ifdef EPOCH_GC long gc; #endif` in the middle of the struct. The scheduler (`switcher_decide`, inlined from `switcher.h` into `thread.c`) therefore reads `abort_count` and `unswitchable` from the bytes of libstm's `gc` field (the coroutine's epoch-GC slot index). **The published laf/maf policies do not schedule by abort count.** rnd and seq do not read those fields and are unaffected. The same layout exists on `master`. Details in §0.
+2. **NEW defect found (call it §4(h)): `coroutine_t` has two different memory layouts in the published binaries.** libstm is compiled with `-DEPOCH_GC`, but STAMP's `lib/thread.c` is not (`stamp-master/common/Makefile.stm` never passes it). `coroutine_t` contains `#ifdef EPOCH_GC long gc; #endif` in the middle of the struct. The scheduler (`switcher_decide`, inlined from `switcher.h` into `thread.c`) therefore reads `abort_count` and `unswitchable` from the bytes of libstm's `gc` field (the coroutine's epoch-GC slot index); this is visible in the disassembly. **The published laf/maf policies do not schedule by abort count.** What they effectively compute (an ordering by GC slot index) is inferred from the code, and the measurements are consistent with it. rnd and seq do not read those fields and are unaffected. The same layout exists on `master`. Details in §0.
 3. yada under laf crashes intermittently (`mesh.c:229: TMmesh_insert: Assertion 'sharerPtr' failed`), including in a build with no debug flag that is equivalent to HEAD. See §4.
 
 Verdicts:
@@ -24,7 +24,7 @@ Verdicts:
 - Counters (`SWITCH_STM_DEBUG_STATS`, Task 2): per thread, merged at the end of `switcher_run`, one `SWDBG` line at exit.
   - `resumes[i]`: decisions that picked live coroutine `i`. The initial resume of coroutine 0 and resumes without a decision (no switch) are not counted.
   - `unswitchable_excl`: decisions in which some live coroutine with `unswitchable == 1` had strictly fewer aborts than the chosen one (laf) or strictly more (maf), i.e. it would have won without the flag. The values come from libstm's view of the struct; see the caveat in §0.
-  - `max_bypass`: the longest run of consecutive decisions that passed over a live coroutine.
+  - `max_bypass`: the longest run of consecutive decisions that passed over a live coroutine. It is maintained in libstm (`coroutine_note_decision`, called through the inline `switcher_note_decision`) with libstm's layout, after fix round 1; see §0.
   - `destroyed_unfinished`: coroutines with `is_end == 0` at `delete_ca`.
 - Builds:
   - **A, "published"**: exactly what `simulation.py` builds (`-switch_{laf,maf,rnd} -swdbg -cmax 5`). This is the build the brief asks for.
@@ -55,28 +55,29 @@ cmpl    %r13d, %edx       # min_abort_count
 cmpb    $0, 28(%rax)      # cor->unswitchable     <- libstm's gc, byte 4 (always 0)
 ```
 
-`gc` holds the coroutine's slot index in the epoch-GC thread table (`gc_init_thread` → `tls_set_gc(idx)`). It is 0 before the coroutine first runs, then a small slot number assigned in start order. So in the published binaries:
+`gc` holds the coroutine's slot index in the epoch-GC thread table (`gc_init_thread` → `tls_set_gc(idx)`). It is 0 before the coroutine first runs, then a slot number assigned when the coroutine starts. The following is **inferred from the code; the measurements in §1 are consistent with it, but the decision inputs were not logged**:
 
-- **laf** = "resume the live coroutine with the smallest GC slot index". Never-started coroutines (slot 0) are picked first. After that, the oldest coroutine (normally coroutine 0) is always picked. `unswitchable` is never seen as 1.
-- **maf** = "largest GC slot index, only if strictly larger than that of the first live coroutine". Never-started coroutines (0) never win.
-- rnd and seq read neither field and are unaffected. The `co` and `tx` pointers (offsets 0 and 8) agree, so STM correctness (tx, gc) is not affected by the non-TP builds. thread.c's switcher writes nothing into the struct in non-TP builds.
-- `_TP` builds (not measured here): `switcher_run` in `thread.c` stores `cur_cor->last_resumed_time` at its offset 32..47. In libstm that overlaps `status`, `abort_count` and `unswitchable`, so TP builds also clobber those fields on every resume. That could affect the breakdown accounting of the published `_TP` profiles. Not verified.
-- Consequence for E2: in build A, the `unswitchable_excl` counter (computed by libstm with the correct layout) counts exclusions that the decision function *did not* see. The decision used other bytes. That is why the table reports B for the mechanism. `max_bypass` is tracked in `switcher_note_decision` (the TU that writes `bypass`), so it is correct in both builds. `resumes` and `destroyed_unfinished` do not depend on the layout.
+- **laf** behaves as "resume the live coroutine with the smallest GC slot index": never-started coroutines (slot 0) would be picked first, after that the oldest coroutine (normally coroutine 0). `unswitchable` is read from byte 4 of `gc`, which should always be 0 while slot indexes are below 2^32. intruder and vacation_high fit this closely (2 resumes per thread for indexes 1–4); kmeans_high fits only loosely (≈ 80 resumes per thread for indexes 1–4), presumably because GC slots are released and reused, but that was not checked.
+- **maf** behaves as "largest GC slot index, only if strictly larger than that of the first live coroutine", so never-started coroutines (0) should never win in the first phase.
+- rnd and seq read neither field and are unaffected. The `co` and `tx` pointers (offsets 0 and 8) agree, so STM correctness (tx, gc) is not affected. Published (non-debug, non-TP) builds never write into the struct from thread.c.
+- Debug builds as first run for E2: the inlined `switcher_note_decision` wrote `bypass` at thread.c's offset 32, which is libstm's `status` (only read when the array is created), and libstm read `bypass` at 44. The only effect on E2 was that `max_bypass` started from `status = -1` and could be off by about 1. **Fix round 1** moved the bypass bookkeeping (for the debug build and for policies ≥ 4) into libstm (`coroutine_note_decision` in `switch_table.c`), so it uses libstm's layout and thread.c no longer writes into the struct (checked: no `bypass` access in thread.c's assembly). Re-check after the fix (intruder, 32 threads, 1 run): laf `max_bypass` 325223 (before: 326178–332538), rnd 63 (before: 52–61).
+- `_TP` builds (not measured here): by layout analysis, `switcher_run` in `thread.c` stores `cur_cor->last_resumed_time` at its offset 32..47, which in libstm overlaps `status`, `abort_count` and `unswitchable`. If so, TP builds overwrite those fields on every resume, which could affect the breakdown accounting of the published `_TP` profiles. Not verified.
+- Consequence for E2: in build A, the `unswitchable_excl` counter (computed by libstm with the correct layout) counts exclusions that the decision function *did not* see, because the decision read other bytes. It is not decision-relevant and is not shown for build A in §1. `max_bypass`, `resumes` and `destroyed_unfinished` do not depend on which layout the decision used.
 
 ## 1. §4(e): starvation under laf/maf
 
 32 threads, cmax 5, 3 runs each; resumes are means over the runs.
 
-| build | policy | benchmark | ok runs | resumes[0..4] (mean) | share of resumes[0] | unswitchable_excl (mean) | max_bypass (min–max) |
+| build | policy | benchmark | ok runs | resumes[0..4] (mean) | share of resumes[0] | unswitchable_excl (mean)¹ | max_bypass (min–max) |
 |---|---|---|---|---|---|---|---|
-| A | laf | intruder | 3/3 | 10472708, 63, 63, 63, 63 | 1.0000 | 5451264 | 326178–332538 |
+| A | laf | intruder | 3/3 | 10472708, 63, 63, 63, 63 | 1.0000 | n/r² | 326178–332538 |
 | A | laf | yada | 0/3 | crashed (§4) | | | |
-| A | laf | vacation_high | 3/3 | 65218, 63, 63, 63, 63 | 0.9958 | 27026 | 4982–19771 |
-| A | laf | kmeans_high | 3/3 | 2098609, 2567, 2567, 2568, 2565 | 0.9951 | 301942 | 3272–3919 |
-| A | maf | intruder | 3/3 | 10892082, 32, 32, 32, 32 | 1.0000 | 0 | 337898–346252 |
-| A | maf | yada | 3/3 | 2472704, 32, 32, 32, 32 | 0.9999 | 1 | 82600–93443 |
-| A | maf | vacation_high | 3/3 | 78869, 32, 32, 32, 32 | 0.9983 | 0 | 6200–13310 |
-| A | maf | kmeans_high | 3/3 | 2179568, 1339, 1333, 1333, 1333 | 0.9976 | 0 | 2826–5208 |
+| A | laf | vacation_high | 3/3 | 65218, 63, 63, 63, 63 | 0.9958 | n/r² | 4982–19771 |
+| A | laf | kmeans_high | 3/3 | 2098609, 2567, 2567, 2568, 2565 | 0.9951 | n/r² | 3272–3919 |
+| A | maf | intruder | 3/3 | 10892082, 32, 32, 32, 32 | 1.0000 | n/r² | 337898–346252 |
+| A | maf | yada | 3/3 | 2472704, 32, 32, 32, 32 | 0.9999 | n/r² | 82600–93443 |
+| A | maf | vacation_high | 3/3 | 78869, 32, 32, 32, 32 | 0.9983 | n/r² | 6200–13310 |
+| A | maf | kmeans_high | 3/3 | 2179568, 1339, 1333, 1333, 1333 | 0.9976 | n/r² | 2826–5208 |
 | A | rnd | intruder | 3/3 | 1855190, 1856944, 1854566, 1855116, 1854141 | 0.2000 | 0 | 52–61 |
 | A | rnd | yada | 3/3 | 241339, 240523, 241776, 240376, 240110 | 0.2004 | 0 | 44–54 |
 | A | rnd | vacation_high | 3/3 | 17279, 17257, 17148, 17264, 17277 | 0.2004 | 0 | 38–49 |
@@ -94,6 +95,9 @@ cmpb    $0, 28(%rax)      # cor->unswitchable     <- libstm's gc, byte 4 (always
 | B | rnd | vacation_high | 3/3 | 19237, 19233, 19109, 19269, 19272 | 0.2001 | 0 | 38–42 |
 | B | rnd | kmeans_high | 3/3 | 337238, 339162, 339511, 339076, 338569 | 0.1991 | 0 | 51–60 |
 
+¹ Computed only for laf and maf; always 0 for rnd by construction.
+² Not decision-relevant (layout mismatch, §0): in build A the decision read other bytes than the ones this counter reads, so the value is not shown.
+
 max_bypass vs run length (intruder `-n`, 1 run each, 32 threads):
 
 | `-n` | time (laf A) | max_bypass laf A | laf B | rnd A | rnd B |
@@ -108,7 +112,7 @@ max_bypass vs run length (intruder `-n`, 1 run each, 32 threads):
 
 - **laf, source logic (B):** exactly §4(e). `unswitchable_excl` ≈ the number of decisions (10.37M of 10.37M on intruder): in almost every decision a coroutine with fewer aborts was skipped only because `unswitchable == 1`. The flag is only cleared when the coroutine is resumed, so it stays excluded. Coroutines 1–4 are resumed ≈ 10 times per thread for the whole run.
 - **maf, source logic (B):** starvation, but **not** through `unswitchable` (`unswitchable_excl = 0`). maf only switches to a coroutine with strictly more aborts than the first live one. Never-started coroutines have 0 aborts and coroutine 0's count only grows, so coroutines 1–4 are never started in the first phase. Their 32 resumes (1 per thread) all happen in the drain phase. **maf degenerates to "no switching" until the drain.**
-- **published binaries (A):** the policies schedule by GC slot index (§0), and the result is the same picture: laf starts each coroutine once (2 resumes per thread for indexes 1–4, i.e. 63 per run, including the drain) and then pins coroutine 0; maf pins coroutine 0. So the §4(e) symptom is real in the published results, but the published code reaches it through §4(h), not through the `unswitchable` path described in §4(e).
+- **published binaries (A):** the decisions read the GC slot bytes (§0), and the result is the same picture. Under laf, each of coroutines 1–4 gets about 2 decision-resumes per thread (63 per run on intruder and vacation_high, once 64, versus 2 × 32 = 64; where the one missing resume goes was not traced). This is consistent with "started once in the first phase, resumed once in the drain", after which coroutine 0 is pinned. kmeans_high fits only loosely (≈ 2567 per index). Under maf, coroutine 0 is pinned and indexes 1–4 get exactly 32 resumes (1 per thread, in the drain). So the §4(e) symptom is real in the published results, but the published code reaches it through §4(h), not through the `unswitchable` path described in §4(e).
 
 ## 2. §4(f): `static int decision` shared between threads
 
@@ -160,9 +164,9 @@ The store at `.L124` (`decision = i` in the first loop) is in the same copy.
 
 What it means:
 
-- **genome output is correct in all 6 runs.** Every coroutine of a thread runs the whole `sequencer_run` with the same `threadId` (genome and ssca2 were not adapted to per-coroutine partitions, unlike vacation and kmeans). The coroutine that finishes therefore does the whole partition. The abandoned ones only did redundant step-1 hash-set inserts, which are idempotent. Correct output here depends on that idempotence, not on draining.
-- **ssca2 never switches at all** (0 decisions in all runs). The first barrier is reached before any switch, so the four destroyed coroutines per thread never started. Published ssca2 "SwitchSTM" numbers are TinySTM with one coroutine per thread plus the switcher's overhead.
-- **genome switches a little before the first barrier.** Some destroyed coroutines had started. In A, at most 46, 45 and 70 of the 128 per run (bounded by `sum(resumes[1..4])`); the rest never started. Abandoned coroutines yielded inside `stm_rollback` after releasing their locks, so they hold no locks. They never call `TM_THREAD_EXIT`, though, so their `stm_tx` and epoch-GC slots are never released (leak; this may also hold back epoch-GC reclamation). Not measured.
+- **genome output is correct in all 6 runs.** Every coroutine of a thread runs the whole `sequencer_run` with the same `threadId` (genome and ssca2 were not adapted to per-coroutine partitions, unlike vacation and kmeans). The coroutine that finishes therefore does the whole partition. From reading the code, the abandoned ones should only have done redundant step-1 hash-set inserts, which are idempotent, so correct output appears to rely on that idempotence rather than on draining. This explanation was not tested.
+- **ssca2 never switches at all at 32 threads** (0 decisions in all 6 runs). The first barrier is reached before any switch, so the four destroyed coroutines per thread never started. At 32 threads, the ssca2 "SwitchSTM" numbers are TinySTM with one coroutine per thread plus the switcher's overhead. Other thread counts were not measured.
+- **genome switches a little before the first barrier.** Some destroyed coroutines had started. In A, at most 46, 45 and 70 of the 128 per run (bounded by `sum(resumes[1..4])`); the rest never started. Abandoned coroutines can only have yielded inside `stm_rollback`, after releasing their locks, so by the code they should hold no locks (not tested). They never call `TM_THREAD_EXIT`, though, so their `stm_tx` and epoch-GC slots are never released (leak; this may also hold back epoch-GC reclamation). Not measured.
 - The paper says `TM_THREAD_EXIT` drains the PCA. The code does not, for genome and ssca2.
 
 ## 4. Other observation: yada crash under laf
@@ -181,5 +185,7 @@ The crash is intermittent, pre-existing (it happens without the debug code), and
 
 ## Implications for the author (no action taken)
 
-- §4(h) affects every published laf/maf number (and the `_CI` variants). Fixing it means either `-DEPOCH_GC` in `Makefile.stm` or moving `gc` to the end of `coroutine_t`. Either fix changes laf/maf behaviour, so it is a decision for the author. **Task 3's new policies read `abort_count` and `bypass` from `thread.c` too.** Without a layout fix they will read the wrong bytes in the real binaries, while the stub-based unit tests (one TU, consistent layout) pass.
+- §4(h) affects every published laf/maf number (and the `_CI` variants). Fixing it for policies 0–3 (either `-DEPOCH_GC` in `Makefile.stm` or moving `gc` to the end of `coroutine_t`) would change laf/maf behaviour.
+- `_TP` builds may also overwrite libstm's `status`/`abort_count`/`unswitchable` on every resume (by layout analysis, not verified; §0), which could affect the published breakdown profiles.
+- **Author's decisions (2026-11-30), binding for later tasks:** (a) new policies 4–6 decide inside libstm, using libstm's layout; old policies 0–3 stay byte-identical; for policy ≥ 4 builds only, STAMP also gets `-DEPOCH_GC` so the layouts match, and Task 3 adds a sizeof check; (b) the main tables are rerun on EPYC with a new policy; (c) §4(g) is documented as a limitation, no code change; (d) the yada crash gets its own debug task before Task 3.
 - §4(g): the published genome results are correct, but they describe a configuration where switching stops at the first barrier; ssca2 never switches.

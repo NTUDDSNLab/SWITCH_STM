@@ -133,26 +133,14 @@ switcher_decide(coroutine_array_t* ca, int cur_decision)
 }
 
 #if SCHEDULE_POLICY >= 4 || defined(SWITCH_STM_DEBUG_STATS)
-/* Update per-coroutine bypass counts after a decision: a live coroutine that
- * was not chosen gets +1, the chosen one is reset to 0. */
+/* Update per-coroutine bypass counts after a decision (live and not chosen: +1,
+ * chosen: 0). The work is done inside libstm (coroutine_note_decision) so that it
+ * uses libstm's coroutine_t layout: STAMP's thread.c, which inlines this header, is
+ * built without EPOCH_GC and therefore sees a different layout. */
 static inline void
 switcher_note_decision(coroutine_array_t* ca, int chosen)
 {
-   for (int i = 0; i < MAX_COR_PER_THREAD; i++) {
-      coroutine_t *c = coroutine_array_get(ca, i);
-      if (i == chosen) {
-         c->bypass = 0;
-      } else if (c->co != NULL && c->co->is_end == 0) {
-         c->bypass++;
-#ifdef SWITCH_STM_DEBUG_STATS
-         /* Tracked here, in the TU that writes bypass: STAMP's thread.c and libstm do not
-          * agree on the coroutine_t layout (EPOCH_GC is defined only for libstm), so
-          * libstm cannot read the bypass field written by an inlined copy in thread.c. */
-         if ((unsigned long)c->bypass > switch_dbg_max_bypass)
-            switch_dbg_max_bypass = (unsigned long)c->bypass;
-#endif /* SWITCH_STM_DEBUG_STATS */
-      }
-   }
+   coroutine_note_decision(ca, chosen);
 }
 #endif /* SCHEDULE_POLICY >= 4 || SWITCH_STM_DEBUG_STATS */
 
