@@ -236,6 +236,17 @@ class LatTest(unittest.TestCase):
         self.assertEqual(c['verdict'], 'FAIL')
         self.assertIn('n=3 != committed=4', c['detail'])
 
+    def test_truncated_lat_hist_is_a_problem_not_a_crash(self):
+        # final review m2: a process that dies while flushing can leave 'LAT_HIST metric=L 9:2,1'
+        for bad in ('LAT_HIST metric=L 9:2,1', 'LAT_HIST metric=L 9:2,12::1', 'LAT_HIST metric=L 9:2,:'):
+            lat = [bad if l.startswith('LAT_HIST metric=L') else l for l in LAT_OK]
+            summ, hist, problems = pr.parse_lat('\n'.join(lat) + '\n')
+            self.assertTrue(any('malformed LAT_HIST metric=L' in p for p in problems), (bad, problems))
+            P = self.parse(3, lat)
+            c = checks_of(P, 'lat_n_committed')[0]
+            self.assertEqual(c['verdict'], 'FAIL', bad)
+            self.assertIn('malformed LAT_HIST metric=L', c['detail'])
+
     def test_lat_missing_in_ok_run(self):
         P = self.parse(3, [])
         c = checks_of(P, 'records')[0]
@@ -581,6 +592,22 @@ class M4Test(unittest.TestCase):
             self.assertEqual(x['verdict'], 'FAIL')
             self.assertIn('no complete runs: 0 switch_lafpc_CI, 2 suicide', x['detail'])
         self.assertEqual(c['E6m4/fixhost/switch_laf_CI/txbench_rw2_F3']['verdict'], 'PASS')
+
+    def test_m4_unknown_label_is_a_fail_not_a_crash(self):
+        # final review m1: a stray switch_foo_1.stm in E6m4/<host>/ must not kill the parse
+        tmp = tempfile.mkdtemp()
+        try:
+            shutil.copytree(os.path.join(RESULTS, 'E6m4'), os.path.join(tmp, 'E6m4'))
+            shutil.copytree(os.path.join(RESULTS, 'E5'), os.path.join(tmp, 'E5'))
+            src = os.path.join(tmp, 'E6m4', 'fixhost', 'switch_laf_CI_1.stm')
+            shutil.copy(src, os.path.join(tmp, 'E6m4', 'fixhost', 'switch_foo_1.stm'))
+            P = pr.parse(tmp, ['E6m4'])
+        finally:
+            shutil.rmtree(tmp)
+        c = {x['subject']: x for x in checks_of(P, 'm4_consistency')}
+        self.assertEqual(c['E6m4/fixhost/switch_foo']['verdict'], 'FAIL')
+        self.assertIn('unknown label switch_foo', c['E6m4/fixhost/switch_foo']['detail'])
+        self.assertEqual(c['E6m4/fixhost/switch_laf_CI/txbench_rw2_F3']['verdict'], 'PASS')   # the rest goes on
 
     def test_txbench_set_sizes(self):
         # R+W = 2: 1 read + read/write of s and d + the done word (read and written)

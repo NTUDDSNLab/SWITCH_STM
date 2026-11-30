@@ -277,8 +277,13 @@ def parse_lat(text):
     for m in LAT_HIST_RE.finditer(text):
         b = {}
         for item in filter(None, (m.group(2) or '').split(',')):
-            i, c = item.split(':')
-            b[int(i)] = b.get(int(i), 0) + int(c)
+            try:                      # a truncated record (died while flushing) is a problem
+                i, c = item.split(':')
+                i, c = int(i), int(c)
+            except ValueError:
+                problems.append(f'malformed LAT_HIST metric={m.group(1)} item {item!r}')
+                continue
+            b[i] = b.get(i, 0) + c
         if m.group(1) in hist:
             problems.append(f'two LAT_HIST metric={m.group(1)} records')
         hist[m.group(1)] = b
@@ -1153,7 +1158,11 @@ def m4_check(results, host, runs, P, mb_override=None, plan=None):
     sizes = {}
     for tag in switch_tags:
         label, cmax = info[tag]
-        policy, _ = ex.parse_label(label)
+        try:
+            policy, _ = ex.parse_label(label)
+        except ValueError:            # e.g. a stray switch_foo_1.stm: FAIL it, check the rest
+            C.add('m4_consistency', f'E6m4/{host}/{tag}', False, f'unknown label {label}')
+            continue
         if policy is None:
             C.add('m4_consistency', f'E6m4/{host}/{tag}', False, 'not a switch label')
             continue
