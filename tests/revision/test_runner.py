@@ -595,6 +595,25 @@ class BuilderChecksTest(unittest.TestCase):
         rev_run.Builder(log=self.notes.append)(self.run_.config_key, [self.run_], self.tmp)
         self.assertEqual(len([f for f in os.listdir(self.tmp) if f.startswith('config_diff')]), 2)
 
+    def test_mcats_first_config_creates_build_dir(self):
+        # E7's first configuration is MCATS: the build log's directory must be created
+        from unittest import mock
+        logs = []
+
+        def fake_mcats_build(mcats_dir, tput, log_path):
+            with open(log_path, 'w') as f:        # as mcats_run.build does
+                f.write('built\n')
+            logs.append(log_path)
+            return True
+        run = ex.Run('mcats', None, False, 5, [ex.TS], 'intruder',
+                     '/x/stamp/intruder/intruder -a10 -l128 -n262144 -s1 -t', 32)
+        out = os.path.join(self.tmp, 'fresh')
+        with mock.patch.object(rev_run.mcats_run, 'build', fake_mcats_build), \
+                mock.patch.object(rev_run, '_read', lambda path: ''):
+            rev_run.Builder(log=self.notes.append)(run.config_key, [run], out)
+        self.assertEqual(logs, [os.path.join(out, 'build', 'mcats.log')])
+        self.assertTrue(os.path.isfile(logs[0]))
+
     def test_no_file_for_clean_config(self):
         self.diff = ''
         self.build()

@@ -411,6 +411,9 @@ class Builder:
         log_path = os.path.join(out_dir, 'build', f'{r0.tag}.log')
         t0 = time.time()
         if r0.kind == 'mcats':
+            # mcats_run.build writes the log itself: create build/ here, since MCATS can be a
+            # phase's first configuration (E7), before any STAMP build has created it
+            os.makedirs(os.path.dirname(log_path), exist_ok=True)
             mk = os.path.join(ex.MCATS_DIR, 'tinySTM', 'Makefile')
             if self.mcats_makefile is None:
                 self.mcats_makefile = _read(mk)
