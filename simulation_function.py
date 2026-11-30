@@ -98,6 +98,25 @@ def reset_makefile_stm_config_to_suicide():
     with open('stamp-master/common/Makefile.stm', 'w') as f:
         f.write(modified_makefile_content)
 
+# Mapping from schedule policy name to the SCHEDULE_POLICY case in tinySTM/src/switcher.h
+SCHEDULE_POLICY_MAP = {
+    'rnd': 0,  # random
+    'seq': 1,  # sequential
+    'laf': 2,  # less abort first
+    'maf': 3,  # most abort first
+}
+
+def set_schedule_policy(policy_id, param_path='tinySTM/include/param.h'):
+    with open(param_path, 'r') as f:
+        content = f.read()
+    new_content, n = re.subn(r'^(\s*#\s*define\s+SCHEDULE_POLICY\s+)\d+',
+                             lambda m: f"{m.group(1)}{policy_id}",
+                             content, flags=re.MULTILINE)
+    if n != 1:
+        raise RuntimeError(f"Expected exactly one SCHEDULE_POLICY define in {param_path}, found {n}")
+    with open(param_path, 'w') as f:
+        f.write(new_content)
+
 def run_tests(log_file="output.stm", threads=16, benchmarks=None, RSS=False):
     benchmark_map = {
         "yada": "./yada/yada -a15 -i yada/inputs/ttimeu1000000.2 -t",
@@ -505,54 +524,14 @@ def simulate_switch_stm(simulation_times=1, threads_list=[16], schedule_policy='
         f.write(modified_makefile_content)
 
     # set the schedule policy
-    if (schedule_policy == 'rnd'):
-        with open('tinySTM/include/param.h', 'r') as f:
-            makefile_content = f.read()
-        modified_makefile_content = makefile_content.replace('#define SCHEDULE_POLICY                     1 ','#define SCHEDULE_POLICY                     0 ') \
-                                                    .replace('#define SCHEDULE_POLICY                     2 ','#define SCHEDULE_POLICY                     0 ')
-        with open('tinySTM/include/param.h', 'w') as f:
-            f.write(modified_makefile_content)
-    elif (schedule_policy == 'seq'):
-        with open('tinySTM/include/param.h', 'r') as f:
-            makefile_content = f.read()
-        modified_makefile_content = makefile_content.replace('#define SCHEDULE_POLICY                     0 ','#define SCHEDULE_POLICY                     1 ') \
-                                                    .replace('#define SCHEDULE_POLICY                     2 ','#define SCHEDULE_POLICY                     1 ')
-        with open('tinySTM/include/param.h', 'w') as f:
-            f.write(modified_makefile_content)
-    elif (schedule_policy == 'laf'):
-        with open('tinySTM/include/param.h', 'r') as f:
-            makefile_content = f.read()
-        modified_makefile_content = makefile_content.replace('#define SCHEDULE_POLICY                     0 ','#define SCHEDULE_POLICY                     2 ') \
-                                                    .replace('#define SCHEDULE_POLICY                     1 ','#define SCHEDULE_POLICY                     2 ') \
-                                                    .replace('#define SCHEDULE_POLICY                     3 ','#define SCHEDULE_POLICY                     2 ')
-        with open('tinySTM/include/param.h', 'w') as f:
-            f.write(modified_makefile_content)
-
-    elif (schedule_policy == 'maf'):
-        with open('tinySTM/include/param.h', 'r') as f:
-            makefile_content = f.read()
-        modified_makefile_content = makefile_content.replace('#define SCHEDULE_POLICY                     0 ','#define SCHEDULE_POLICY                     3 ') \
-                                                    .replace('#define SCHEDULE_POLICY                     1 ','#define SCHEDULE_POLICY                     3 ') \
-                                                    .replace('#define SCHEDULE_POLICY                     2 ','#define SCHEDULE_POLICY                     3 ')
-        with open('tinySTM/include/param.h', 'w') as f:
-            f.write(modified_makefile_content)
-        
-    # To modify param.h to select the desired strategy,
-    # you have to replace the SCHEDULE_POLICY value
-    # Change SCHEDULE_POLICY from any other value to the case number of your switch strategy
-    # you can use the following template:
-        '''
-    elif schedule_policy == 'YOUR_POLICY':
-        with open('tinySTM/include/param.h', 'r') as f:
-            makefile_content = f.read()
-        
-        modified_makefile_content = makefile_content.replace('#define SCHEDULE_POLICY                     0 ','#define SCHEDULE_POLICY                     2 ') \
-                                                    .replace('#define SCHEDULE_POLICY                     1 ','#define SCHEDULE_POLICY                     2 ')
-        with open('tinySTM/include/param.h', 'w') as f:
-            f.write(modified_makefile_content)
-        '''
+    # Rewrite SCHEDULE_POLICY in param.h with a regex so it is set correctly
+    # regardless of the value currently in the file.
+    # To add a new strategy: add a `case N:` to switcher_decide() in
+    # tinySTM/src/switcher.h and add 'your_policy': N to SCHEDULE_POLICY_MAP.
+    if schedule_policy in SCHEDULE_POLICY_MAP:
+        set_schedule_policy(SCHEDULE_POLICY_MAP[schedule_policy])
     else:
-        print("No schedule policy is set, the simulation might not correct!!!")
+        print(f"Unknown schedule policy '{schedule_policy}', the simulation might not be correct!!!")
  
     # If CI is true ,set the flag of CI
     if (CI == True):
