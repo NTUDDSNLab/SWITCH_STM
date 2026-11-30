@@ -46,6 +46,15 @@ extern __thread float contention_intensity;
 static inline void
 switcher_init(coroutine_array_t** ca, void (*funcPtr)(void))
 {
+#if SCHEDULE_POLICY >= 4
+      /* Policies 4-6 decide inside libstm (switch_policy.c) on this same array:
+       * the caller (e.g. STAMP's thread.c) must use libstm's coroutine_t layout. */
+      if (sizeof(coroutine_t) != coroutine_t_size()) {
+         fprintf(stderr, "SwitchSTM: coroutine_t layout mismatch (caller %zu bytes, libstm %zu bytes)\n",
+                 sizeof(coroutine_t), coroutine_t_size());
+         exit(1);
+      }
+#endif /* SCHEDULE_POLICY >= 4 */
       srand(clock());
       aco_thread_init(NULL);
       *ca = coroutine_array_create();
@@ -128,6 +137,9 @@ switcher_decide(coroutine_array_t* ca, int cur_decision)
          }
 
          break;
+#if SCHEDULE_POLICY >= 4
+      case 4: case 5: case 6: return coroutine_policy_decide(ca, cur_decision);
+#endif /* SCHEDULE_POLICY >= 4 */
    }
    return decision;
 }

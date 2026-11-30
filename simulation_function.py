@@ -84,6 +84,16 @@ def _set_extra_stamp_flags_off(makefile_path):
     with open(makefile_path, 'w') as f:
         f.write(content)
 
+def set_stamp_epoch_gc(on, stamp_makefile='stamp-master/common/Makefile.stm'):
+    """Toggle STAMP's '-DEPOCH_GC' line. libstm is always built with EPOCH_GC, which changes
+    coroutine_t; policies >= 4 decide inside libstm, so STAMP must use the same layout.
+    Policies 0-3 keep the published build (off)."""
+    with open(stamp_makefile, 'r') as f:
+        content = f.read()
+    content = _toggle_stamp_flag(content, 'EPOCH_GC', on)
+    with open(stamp_makefile, 'w') as f:
+        f.write(content)
+
 def apply_extra_defines(flags, stm_makefile='tinySTM/Makefile', stamp_makefile='stamp-master/common/Makefile.stm'):
     """Enable instrumentation flags in both Makefiles (after a reset, before make)."""
     flags = list(flags or [])
@@ -177,6 +187,7 @@ def reset_makefile_stm_config_to_suicide(makefile_path='stamp-master/common/Make
     with open(makefile_path, 'w') as f:
         f.write(modified_makefile_content)
     _set_extra_stamp_flags_off(makefile_path)
+    set_stamp_epoch_gc(False, makefile_path)
 
 # Mapping from schedule policy name to the SCHEDULE_POLICY case in tinySTM/src/switcher.h
 SCHEDULE_POLICY_MAP = {
@@ -184,6 +195,9 @@ SCHEDULE_POLICY_MAP = {
     'seq': 1,  # sequential
     'laf': 2,  # less abort first
     'maf': 3,  # most abort first
+    'rndpc': 4,  # random, switcher-side conflict precheck (switch_policy.c)
+    'lafpc': 5,  # less abort first, switcher-side conflict precheck
+    'lafb': 6,   # lafpc with bounded bypass (SWITCH_BYPASS_LIMIT)
 }
 
 def set_schedule_policy(policy_id, param_path='tinySTM/include/param.h'):
@@ -626,6 +640,8 @@ def simulate_switch_stm(simulation_times=1, threads_list=[16], schedule_policy='
     # tinySTM/src/switcher.h and add 'your_policy': N to SCHEDULE_POLICY_MAP.
     if schedule_policy in SCHEDULE_POLICY_MAP:
         set_schedule_policy(SCHEDULE_POLICY_MAP[schedule_policy])
+        # Policies >= 4 decide inside libstm: STAMP needs libstm's coroutine_t layout.
+        set_stamp_epoch_gc(SCHEDULE_POLICY_MAP[schedule_policy] >= 4)
     else:
         print(f"Unknown schedule policy '{schedule_policy}', the simulation might not be correct!!!")
  
@@ -692,6 +708,8 @@ def simulate_switch_stm(simulation_times=1, threads_list=[16], schedule_policy='
         switch_log_name = 'switch_maf'
     elif (schedule_policy == 'maf' and CI == True):
         switch_log_name = 'switch_maf_CI'
+    elif schedule_policy in ('rndpc', 'lafpc', 'lafb'):
+        switch_log_name = f'switch_{schedule_policy}' + ('_CI' if CI else '')
     else:
         switch_log_name = 'some_wierd_switch_mode'
     
@@ -726,6 +744,7 @@ def simulate_switch_stm(simulation_times=1, threads_list=[16], schedule_policy='
             f.write(modified_makefile_content)
 
     # Undo the modification of configuration of STAMP
+    set_stamp_epoch_gc(False)
     with open('stamp-master/common/Makefile.stm', 'r') as f:
         makefile_content = f.read()
     modified_makefile_content = makefile_content.replace('CFLAGS   += -I$(STM)/libaco -I$(STM)/src -I$(STM)/src/atomic_ops -DSWITCH_STM','# CFLAGS   += -I$(STM)/libaco -I$(STM)/src -I$(STM)/src/atomic_ops -DSWITCH_STM')

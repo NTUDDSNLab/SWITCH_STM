@@ -504,6 +504,31 @@ void switch_worker(void){
 #endif
 #endif
 
+#if defined(SWITCH_STM) && SCHEDULE_POLICY >= 4
+/*
+ * Switcher-side conflict precheck of a pending coroutine's transaction (policies 4-6):
+ * 1 iff an entry of its predicted read or write set is write-locked. The pending
+ * coroutine is suspended in stm_rollback and owns no locks, so the owner is another
+ * thread. A transaction that has not aborted yet has empty predicted sets.
+ */
+int stm_tx_predicted_conflict(struct stm_tx *tx)
+{
+  if (tx == NULL)
+    return 0;
+  pred_entry_t *p = tx->pred_r_set.entries;
+  for (unsigned int i = 0; i < tx->pred_r_set.nb_entries; i++, p++) {
+    if (LOCK_GET_WRITE(ATOMIC_LOAD(p->lock)))
+      return 1;
+  }
+  p = tx->pred_w_set.entries;
+  for (unsigned int i = 0; i < tx->pred_w_set.nb_entries; i++, p++) {
+    if (LOCK_GET_WRITE(ATOMIC_LOAD(p->lock)))
+      return 1;
+  }
+  return 0;
+}
+#endif /* SWITCH_STM && SCHEDULE_POLICY >= 4 */
+
 _CALLCONV struct stm_tx *
 stm_init_thread(void)
 {

@@ -328,7 +328,7 @@ endif
 CPPFLAGS += -I$(SRCDIR) -I$(CORDIR) -I$(STAMPDIR)
 CPPFLAGS += $(DEFINES)
 
-MODULES := $(patsubst %.c,%.o,$(wildcard $(SRCDIR)/mod_*.c)) $(SRCDIR)/switch_table.o $(SRCDIR)/stm_config.o
+MODULES := $(patsubst %.c,%.o,$(wildcard $(SRCDIR)/mod_*.c)) $(SRCDIR)/switch_table.o $(SRCDIR)/switch_policy.o $(SRCDIR)/stm_config.o
 
 .PHONY:	all doc test abi clean check
 

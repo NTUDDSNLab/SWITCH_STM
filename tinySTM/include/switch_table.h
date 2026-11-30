@@ -66,6 +66,19 @@ int coroutine_index_get(coroutine_t* c);
 void coroutine_note_decision(coroutine_array_t* ca, int chosen);
 #endif /* SCHEDULE_POLICY >= 4 || SWITCH_STM_DEBUG_STATS */
 
+#if SCHEDULE_POLICY >= 4
+/* 1 iff some entry of tx's predicted read/write set is currently write-locked
+ * (by another thread: a suspended coroutine owns no locks). 0 for tx == NULL.
+ * Defined in stm.c, which sees struct stm_tx. */
+int stm_tx_predicted_conflict(struct stm_tx *tx);
+
+/* Decision of policies 4 (rndpc), 5 (lafpc), 6 (lafb); switch_policy.c, inside libstm. */
+int coroutine_policy_decide(coroutine_array_t* ca, int cur);
+
+/* sizeof(coroutine_t) as compiled into libstm (layout guard in switcher_init). */
+size_t coroutine_t_size(void);
+#endif /* SCHEDULE_POLICY >= 4 */
+
 #ifdef SWITCH_STM_DEBUG_STATS
 /* ################################################################### *
  * Switcher debug counters (E2). Per thread, merged into globals at the

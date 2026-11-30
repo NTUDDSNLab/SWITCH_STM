@@ -111,6 +111,33 @@ class ConfigTest(unittest.TestCase):
         self.assertTrue(active(stm, r'CFLAGS\s*\+=\s*-DCONTENTION_INTENSITY'))
         self.assertFalse(active(stm, r'CFLAGS\s*\+=\s*-DSWITCH_STM_DEBUG_STATS'))
 
+    def test_new_policy_ids(self):
+        self.assertEqual({k: sf.SCHEDULE_POLICY_MAP[k] for k in ('rndpc', 'lafpc', 'lafb')},
+                         {'rndpc': 4, 'lafpc': 5, 'lafb': 6})
+
+    def test_stamp_epoch_gc_toggle(self):
+        pat = r'CFLAGS\s*\+=\s*-DEPOCH_GC'
+        self.reset()
+        stm0 = self.read(self.stm)
+        self.assertFalse(active(stm0, pat))
+        self.assertIn('# CFLAGS   += -DEPOCH_GC\n', stm0)
+        sf.set_stamp_epoch_gc(True, self.stm)
+        stm1 = self.read(self.stm)
+        self.assertTrue(active(stm1, pat))
+        self._assert_only_flag_lines_changed(stm0, stm1, ['EPOCH_GC'])
+        # the other flag toggles never touch the EPOCH_GC line, and vice versa
+        sf.apply_extra_defines(NEW_FLAGS, self.mk, self.stm)
+        sf.enable_switch_flags(True, self.mk, self.stm)
+        self.assertTrue(active(self.read(self.stm), pat))
+        sf.set_stamp_epoch_gc(False, self.stm)
+        self._assert_only_flag_lines_changed(stm1, self.read(self.stm),
+                                             ['EPOCH_GC', 'SWITCH_STM', 'CONTENTION_INTENSITY'] + NEW_FLAGS)
+        sf.set_stamp_epoch_gc(True, self.stm)
+        self.reset()
+        self.assertEqual(self.read(self.stm).splitlines(), stm0.splitlines())
+        # libstm keeps its own EPOCH_GC on through a reset
+        self.assertTrue(active(self.read(self.mk), r'DEFINES\s*\+=\s*-DEPOCH_GC'))
+
     def _assert_only_flag_lines_changed(self, before, after, flags):
         b, a = before.splitlines(), after.splitlines()
         self.assertEqual(len(b), len(a))

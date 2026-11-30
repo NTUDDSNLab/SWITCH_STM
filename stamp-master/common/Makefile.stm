@@ -17,6 +17,8 @@ CFLAGS	 += -DSWITCH_STM_TIME_PROFILE
 # CFLAGS   += -DSTM_LATENCY_PROFILE
 # CFLAGS   += -DSTM_THROUGHPUT_SAMPLE
 # CFLAGS   += -DSWITCH_STM_DEBUG_STATS
+# EPOCH_GC: libstm's coroutine_t layout; on only for SCHEDULE_POLICY >= 4 (set by simulate_switch_stm)
+# CFLAGS   += -DEPOCH_GC
 # the following FLAGS is for SHRINK_ENABLE
 # CFLAGS   += -DSHRINK_ENABLE
 CPPFLAGS := $(CFLAGS)

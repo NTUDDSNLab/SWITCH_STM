@@ -66,6 +66,12 @@ parser.add_argument('-switch_maf', action='store_true', help='[Configuration] Ru
 parser.add_argument('-switch_maf_CI', action='store_true', help='[Configuration] Run switch_maf_CI simulation')
 parser.add_argument('-switch_maf_CI_TP', action='store_true', help='[Configuration] Run switch_maf_CI_TP simulation')
 parser.add_argument('-switch_maf_TP', action='store_true', help='[Configuration] Run switch_maf_TP simulation')
+# New policies with a switcher-side conflict precheck (IDs 4-6, tinySTM/src/switch_policy.c)
+NEW_SWITCH_POLICIES = ['rndpc', 'lafpc', 'lafb']
+NEW_SWITCH_SUFFIXES = {'': (False, False), '_CI': (True, False), '_TP': (False, True), '_CI_TP': (True, True)}  # suffix: (CI, TP)
+for _p in NEW_SWITCH_POLICIES:
+    for _suf in NEW_SWITCH_SUFFIXES:
+        parser.add_argument(f'-switch_{_p}{_suf}', action='store_true', help=f'[Configuration] Run switch_{_p}{_suf} simulation')
 parser.add_argument('-time_profile', action='store_true', help='[Configuration] Enable SWITCH_STM time profile')
 parser.add_argument('-profile', action='store_true', help='[Configuration] Enable both time breakdown and PSCR profiling')
 parser.add_argument('-rss', action='store_true', help='[Configuration] Measure memory usage with /usr/bin/time -v')
@@ -136,6 +142,10 @@ if args.switch_maf_CI_TP:
     simulate_switch_stm(simulation_times, threads_list, schedule_policy='maf', CI=True, TP=True, PROFILE=args.profile, log_path=log_path, benchmarks=benchmarks_list, RSS=args.rss, extra_defines=extra, cmax=args.cmax)
 if args.switch_maf_TP:
     simulate_switch_stm(simulation_times, threads_list, schedule_policy='maf', CI=False, TP=True, PROFILE=args.profile, log_path=log_path, benchmarks=benchmarks_list, RSS=args.rss, extra_defines=extra, cmax=args.cmax)
+for _p in NEW_SWITCH_POLICIES:
+    for _suf, (_ci, _tp) in NEW_SWITCH_SUFFIXES.items():
+        if getattr(args, f'switch_{_p}{_suf}'):
+            simulate_switch_stm(simulation_times, threads_list, schedule_policy=_p, CI=_ci, TP=_tp or args.time_profile or args.profile, PROFILE=args.profile, log_path=log_path, benchmarks=benchmarks_list, RSS=args.rss, extra_defines=extra, cmax=args.cmax)
 
 
 

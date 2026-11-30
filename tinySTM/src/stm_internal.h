@@ -1287,6 +1287,7 @@ int_stm_prepare(stm_tx_t *tx)
   /* remove all address from pred_w_set*/
   tx->pred_w_set.nb_entries = 0; 
 #endif /* SHRINK_ENABLE */ 
+#if SCHEDULE_POLICY < 4 /* policies 4-6: the switcher prechecks candidates, pred sets stay populated */
 #ifdef SWITCH_STM
   if (thread_barrier_exist == false){
     restart:
@@ -1340,6 +1341,7 @@ int_stm_prepare(stm_tx_t *tx)
     tx->pred_w_set.nb_entries = 0;
   }
 #endif /* SWITCH_STM */ 
+#endif /* SCHEDULE_POLICY < 4 */
 
 #ifdef SWITCH_STM_TIME_PROFILE
     clock_gettime(CLOCK_MONOTONIC, &tx->start_time);

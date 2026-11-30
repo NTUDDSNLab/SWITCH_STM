@@ -107,6 +107,13 @@ int coroutine_index_get(coroutine_t* c)
     return c->index;
 }
 
+#if SCHEDULE_POLICY >= 4
+size_t coroutine_t_size(void)
+{
+    return sizeof(coroutine_t);
+}
+#endif /* SCHEDULE_POLICY >= 4 */
+
 #if SCHEDULE_POLICY >= 4 || defined(SWITCH_STM_DEBUG_STATS)
 #ifdef SWITCH_STM_DEBUG_STATS
 static __thread unsigned long switch_dbg_max_bypass = 0;
