@@ -238,6 +238,58 @@ TMretriangulate (TM_ARGDECL
 }
 
 
+#ifndef YADA_NO_BOUNDARY_FIX
+/* =============================================================================
+ * isBeyondSegment
+ * -- TRUE if point lies on the line of the boundary segment segmentPtr or on
+ *    the side of it opposite to triangleElementPtr, which shares its edge
+ * =============================================================================
+ */
+static bool_t
+isBeyondSegment (element_t* segmentPtr,
+                 element_t* triangleElementPtr,
+                 coordinate_t* pointPtr)
+{
+    edge_t* segmentEdgePtr = element_getEdge(segmentPtr, 0);
+    coordinate_t* aPtr = (coordinate_t*)segmentEdgePtr->firstPtr;
+    coordinate_t* bPtr = (coordinate_t*)segmentEdgePtr->secondPtr;
+    coordinate_t* cPtr = NULL; /* vertex of the triangle that is not on the segment */
+    long numEdge = element_getNumEdge(triangleElementPtr);
+    long e;
+
+    for (e = 0; e < numEdge; e++) {
+        edge_t* edgePtr = element_getEdge(triangleElementPtr, e);
+        coordinate_t* endPtrs[2];
+        long k;
+        endPtrs[0] = (coordinate_t*)edgePtr->firstPtr;
+        endPtrs[1] = (coordinate_t*)edgePtr->secondPtr;
+        for (k = 0; k < 2; k++) {
+            if (coordinate_compare(endPtrs[k], aPtr) != 0 &&
+                coordinate_compare(endPtrs[k], bPtr) != 0)
+            {
+                cPtr = endPtrs[k];
+            }
+        }
+    }
+    if (cPtr == NULL) {
+        return FALSE;
+    }
+
+    /* Orientation of the point and of the triangle's apex w.r.t. the segment */
+    long double abx = (long double)bPtr->x - (long double)aPtr->x;
+    long double aby = (long double)bPtr->y - (long double)aPtr->y;
+    long double point = abx * ((long double)pointPtr->y - (long double)aPtr->y) -
+                        aby * ((long double)pointPtr->x - (long double)aPtr->x);
+    long double apex  = abx * ((long double)cPtr->y - (long double)aPtr->y) -
+                        aby * ((long double)cPtr->x - (long double)aPtr->x);
+
+    return ((point == 0) ||
+            (point > 0 && apex < 0) ||
+            (point < 0 && apex > 0)) ? TRUE : FALSE;
+}
+#endif /* !YADA_NO_BOUNDARY_FIX */
+
+
 /* =============================================================================
  * TMgrowRegion
  * -- Return NULL if success, else pointer to encroached boundary
@@ -295,6 +347,26 @@ TMgrowRegion (TM_ARGDECL
                         assert(isSuccess);
                     }
                 } else {
+#ifndef YADA_NO_BOUNDARY_FIX
+                    /*
+                     * A boundary segment borders the region but does not contain
+                     * the new point in its diametral circle. If the new point lies
+                     * on the far side of the segment (or on its line), the new
+                     * triangles would cross the domain boundary, so split the
+                     * segment first, as for an encroached segment. This happens
+                     * when the refinement of an encroached element is delayed
+                     * after it was taken from the work heap (see
+                     * docs/revision/2026-12-yada-crash.md).
+                     */
+                    if (!isBoundary &&
+                        (element_getNumEdge(neighborElementPtr) == 1) &&
+                        isBeyondSegment(neighborElementPtr,
+                                        currentElementPtr,
+                                        centerCoordinatePtr))
+                    {
+                        return neighborElementPtr;
+                    }
+#endif /* !YADA_NO_BOUNDARY_FIX */
                     /* This element borders region; save info for retriangulation */
                     edge_t* borderEdgePtr =
                         element_getCommonEdge(neighborElementPtr, currentElementPtr);
