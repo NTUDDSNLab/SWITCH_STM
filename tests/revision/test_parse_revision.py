@@ -549,18 +549,24 @@ class BenchIdentityTest(unittest.TestCase):
         for exp in ('E6m4', 'E6m6'):
             for r in ex.build(exp, 'epyc'):
                 self.assertEqual(pr.identify_bench(r.full_cmd, r.threads), r.bench)
-        for r in [r for r in ex.build('E7', 'local') if r.bench.endswith('_long')]:
+        from scripts.revision.inputs import LONG_INPUTS
+        for b in LONG_INPUTS:                          # E7's SwitchSTM long-input runs
+            r = ex._long('suicide', b, 128, [])
             self.assertEqual(pr.identify_bench(r.full_cmd, r.threads), r.bench)
 
     def test_exp_extra_matches_registry(self):
         from scripts.revision import experiments as ex
+        skipped = []
         for exp in ex.EXPERIMENTS:
             try:
                 runs = ex.build(exp, 'local')
-            except RuntimeError as e:                    # E4/E7 need the MCATS tree
-                self.skipTest(str(e))
+            except RuntimeError:                         # E4/E7 need the MCATS tree
+                skipped.append(exp)
+                continue
             extras = {tuple(sorted(r.extra)) for r in runs}
             self.assertEqual(extras, {tuple(sorted(pr.EXP_EXTRA[exp]))}, exp)
+        if skipped:
+            self.skipTest(f'no MCATS tree: {skipped} not checked')
 
 
 class FixtureTreeTest(unittest.TestCase):
