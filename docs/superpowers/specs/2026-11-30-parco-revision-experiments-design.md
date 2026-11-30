@@ -45,7 +45,7 @@ Anti-goals (would make this a failure even if it runs)
 |---|---|---|---|
 | a | PCA = array of linked lists, one row per transaction type | flat array of `cmax` coroutines, linear scan | writing only (T13) |
 | b | Context saved, control returns to switcher | `aco_yield()` inside `stm_rollback`, before `LONGJMP`; resume restarts the same transaction | writing (T2/R2.4) |
-| c | Switcher checks potential conflicts **before** resuming Tx_j | Tx_j is resumed first and checks itself in `int_stm_prepare`; on conflict it sets `unswitchable = 1` and yields back (two switches per failed check) | new policies move the check into the switcher (§5) |
+| c | Switcher checks potential conflicts of the **candidate** Tx_j before resuming it | The **aborting** Tx_i checks its own pred sets in `int_stm_prepare`, which `stm_rollback` calls (`stm_internal.h:1620`) *before* its switch-yield. On conflict it sets `unswitchable = 1` and yields from inside the `restart:` loop. When resumed it re-checks, and on a pass it clears its pred sets and then yields a second time at `stm_internal.h:1654` before `LONGJMP`. A candidate is never checked by the switcher. | new policies move the check into the switcher and keep the pred sets populated until resume (§5) |
 | d | Abort counter per transaction | `cur_cor->abort_count`, per coroutine, cumulative, never reset | keep (it gives LAF an aging property); fix the text |
 | e | — | **Suspected starvation defect:** LAF/MAF only pick a coroutine with index above the first live one if `unswitchable == 0`, and the flag is only cleared when that coroutine is resumed. A coroutine whose check failed once is never chosen again until the drain phase. | verify (E2), fix in new policies (§5) |
 | f | — | `static int decision` in `switcher_decide` is shared by every thread of the translation unit (data race; `seq` becomes a global round robin) | verify via disassembly (E2); new policies use per-thread state |
@@ -63,7 +63,7 @@ The old policies 0–3 are untouched. New policy IDs:
 
 Mechanics common to 4–6:
 - A new function exported by tinySTM, `int stm_tx_predicted_conflict(struct stm_tx *tx)`, returns 1 if any entry in `tx->pred_r_set` or `tx->pred_w_set` is currently write-locked. It must live in `stm.c`, because `switcher_run` is also compiled inside STAMP's `lib/thread.c`, which cannot see `stm_tx` internals. All pending coroutines are suspended inside `stm_rollback`, so they own no locks and every write-locked entry belongs to another thread. A coroutine that has not started yet has empty pred sets, so it never conflicts.
-- For policies ≥ 4 the in-coroutine check in `int_stm_prepare` (the `restart:` loop) is compiled out. `unswitchable` is neither read nor written, so no flag can go stale.
+- For policies ≥ 4 the whole `SWITCH_STM` block in `int_stm_prepare` (the `restart:` check loop *and* the pred-set clearing after it) is compiled out. Pred sets therefore stay populated from `stm_rollback`'s copy until the switcher has checked them. `int_stm_start` already clears them for a new transaction. `unswitchable` is neither read nor written, so no flag can go stale.
 - Decision state is per thread (`__thread`), and random numbers come from a per-thread xorshift, not `rand()`. The `rand()`-based back-off loop in `switcher_run` stays unchanged for every policy, so that old and new policies differ only in the decision. Its cost is measured in M4.
 - Live = `co->is_end == 0`. All three policies filter it themselves, so they are also correct in the drain phase.
 
