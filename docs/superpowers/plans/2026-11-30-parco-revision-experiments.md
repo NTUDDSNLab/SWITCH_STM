@@ -499,3 +499,42 @@ Added after E2. Under `laf`, yada intermittently fails with `mesh.c:229: TMmesh_
   - the fix or proposed patch;
   - what it implies for the published yada numbers, which were means over surviving runs if crashes were silently dropped by `tables/generate_csv.py` (check how it treats a missing time).
 - [ ] **Step 7: Restore the config files, then commit.** Message: `Investigate yada crash under laf` (plus `and fix ...` if Step 5 allowed a fix).
+
+### Task 13: Config-toggle hygiene, PSCR wiring, MCATS yada fix (runs after Task 9, before Task 10)
+
+Added after Task 9 (controller rulings R16, R19, R20). The run scripts have three defects that already exist on `master`. All three come from loose literal `.replace` toggles in `simulation_function.py`, which accumulate `# # ` prefixes:
+- (1) Every `_TP` switch config fails to link. `tinySTM/Makefile` holds `# # DEFINES += -DSWITCH_STM_TIME_PROFILE`, which the `^\s*#?\s*DEFINES` regex cannot match, so libstm builds without TIME_PROFILE and STAMP builds with it.
+- (2) `simulation.py -suicide -polka` builds polka without `CM_MODULAR`. After suicide the line reads `# # DEFINES += -DCM=CM_MODULAR`, and polka's replace strips only one `# `. The binary then prints `CM=SUICIDE POLKA=1` and `WARNING! CAN'T SET CM POLICY TO DECIDED`.
+- (3) `SWITCH_STM_METRIC_PROFILE` (the PSCR counters, spec §6 E1) has no lines in either Makefile, so `-profile` silently does nothing. The source already supports it.
+
+Two further gaps: stmMCATS's yada lacks the Task 12 boundary fix (R13), and `check_old_policies_unchanged.sh` can PASS vacuously (a Task 3 review finding).
+
+**Files:**
+- Modify: `simulation_function.py`. Every toggle of a `DEFINES`/`CFLAGS` line becomes a line-anchored regex that tolerates any number of leading `#` prefixes. Use or extend Task 1's `_toggle_define` / `_toggle_stamp_flag` (pattern `^[ \t]*(#[ \t]*)*<directive>[ \t]*\+=[ \t]*-D<FLAG>...$`, which never spans newlines). This covers the CM lines, `SWITCH_STM`, `CONTENTION_INTENSITY`, `CM_POLKA`, `SHRINK_ENABLE`, `ATS_ENABLE`, `SWITCH_STM_TIME_PROFILE`, `SWITCH_STM_METRIC_PROFILE` and `DESIGN`, in both reset functions and every `simulate_*`. Behaviour must not change for a correct starting state.
+- Modify: `tinySTM/Makefile` (structural edits only): normalise every `# # ` line to a single `# `; add `# DEFINES += -DSWITCH_STM_METRIC_PROFILE` / `DEFINES += -USWITCH_STM_METRIC_PROFILE` beside the TIME_PROFILE pair.
+- Modify: `stamp-master/common/Makefile.stm` (structural): add `# CFLAGS	 += -DSWITCH_STM_METRIC_PROFILE`, written like the existing TIME_PROFILE line (with a tab), and normalise any `# # ` lines.
+- Modify: `scripts/revision/experiments.py` / `rev_run.py`: E1 builds with `SWITCH_STM_METRIC_PROFILE` on for all 14 configurations (R20), and `expected_config` / `CONFIG:` carry it. If `stm_print_config` lacks a field for it, add `MP=<0|1>` to `stm_config.c`. That file is a separate TU, so §8.2 is unaffected.
+- Modify: `scripts/revision/check_old_policies_unchanged.sh`: fail (exit 2) unless the derived STAMP and libstm flags both contain `-DSWITCH_STM` and `-DCONTENTION_INTENSITY`, and fail if any preprocessed output is empty.
+- Modify (stmMCATS, branch `revision/parco-experiments`): `stamp/yada/region.c`. Apply the boundary fix from SwitchSTM commit 7ab5fa0 (`git -C <SwitchSTM> show 7ab5fa0 -- stamp-master/yada/region.c`). The pre-fix files are identical, so it applies cleanly. Keep `-DYADA_NO_BOUNDARY_FIX`.
+- Test: `tests/revision/test_toggles.py` (or extend `test_config.py`).
+
+**Interfaces:**
+- Consumes: Task 1 toggles; Task 9 `experiments.build`, `expected_config`; Task 12 region.c fix.
+- Produces: unchanged function signatures. `CONFIG:` may gain `MP=`. The E1 Runs carry the metric flag.
+
+- [ ] **Step 1: Write failing tests**, on temp copies of the committed Makefiles:
+  - `test_polka_after_suicide`: sequence HEAD → suicide config → reset → polka config. `tinySTM/Makefile` has exactly one uncommented `DEFINES += -DCM=CM_MODULAR` and no uncommented `-DCM=CM_SUICIDE`.
+  - `test_tp_after_any`: for each of suicide, polka, `switch_laf_CI` followed by `switch_rnd_CI_TP`, both trees have `SWITCH_STM_TIME_PROFILE` on (tinySTM `-D` uncommented and `-U` commented; Makefile.stm CFLAGS uncommented).
+  - `test_metric_profile_toggle`: `-profile` turns `SWITCH_STM_METRIC_PROFILE` on in both trees; reset turns it off.
+  - `test_no_double_hash`: after 20 random config sequences, no line in either Makefile starts with `# # `, and the set of non-toggle lines is unchanged.
+- [ ] **Step 2: Run** `python3 -m unittest discover tests/revision`. Expected: the new tests FAIL.
+- [ ] **Step 3: Implement** (a) the toggles, (b) the Makefile lines, (c) E1 PSCR wiring, and (d) the check-script assertions.
+- [ ] **Step 4: Verify.**
+  - All unit tests pass.
+  - `check_old_policies_unchanged.sh` prints PASS for policies 0–3.
+  - A real build of `-suicide` then `-polka` (txbench at 1 thread) prints `CM=MODULAR`, with no warning.
+  - A real build of `-switch_rnd_CI_TP` links and its run prints the time-profile breakdown.
+  - A real build of `switch_laf_CI` with the metric profile prints the PSCR counters, and `tables/parse_profile.py` (or the Task 10 parser) can read them.
+  - `rev_run.py E1 --profile local --dry-run` shows the metric flag.
+- [ ] **Step 5: MCATS yada.** Apply the fix in stmMCATS, build MCATS, and run yada 10 times at 32 threads. Expected: 0 crashes, with the output check passing. Commit in stmMCATS: `Port yada boundary-segment fix from SwitchSTM`.
+- [ ] **Step 6: Restore the config files and commit** in SwitchSTM: `Fix config toggles accumulating comment prefixes; add PSCR flag`.
