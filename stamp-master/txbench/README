@@ -1,0 +1,54 @@
+txbench: task-pool microbenchmark with built-in verification (SwitchSTM, E6 / M4)
+=================================================================================
+
+A shared array of S = 2^log2S words (each initialised to 1000) and a global task counter.
+Each worker (thread, or coroutine under SWITCH_STM) repeatedly:
+  1. fetches the next task id in its own transaction (loop-based task pool);
+  2. draws the task's accesses from a generator seeded by the task id (xorshift64,
+     seed = (id + 1) * 0x9E3779B97F4A7C15), so they do not depend on thread count or
+     STM configuration;
+  3. runs ONE transaction with R reads and W transfers of one unit between two
+     distinct slots (the array sum is preserved), and sets the task's bit in a done
+     bitmap inside that transaction;
+  4. optionally spins non-transactionally (-u, -e).
+
+Usage
+-----
+  txbench [-r R] [-w W] [-s log2S] [-z THETA_x100] [-T TASKS] [-F K] [-c CHAIN]
+          [-u WORK_NS] [-e] -t THREADS
+
+  -r R       reads per transaction (default 8)
+  -w W       transfers per transaction (default 8); R + 2W <= 4096 per chain step
+  -s log2S   log2 of the array size (default 14)
+  -z THETA   Zipf exponent x100; 0 = uniform, 120 = theta 1.2. The CDF over the S
+             slots is precomputed and sampled by binary search; slot 0 is hottest.
+  -T TASKS   number of tasks (default 1000000)
+  -F K       forced-abort mode: every transaction is aborted explicitly (TM_RESTART)
+             on its first K attempts, after touching its whole footprint. The attempt
+             count is kept per coroutine OUTSIDE the transaction, indexed by
+             thread_getId() * MAX_COR_PER_THREAD + cur_cor->index (thread id when not
+             SWITCH_STM), and reset when the transaction commits. With one thread,
+             "aborted:" printed by thread.c is exactly K * TASKS * CHAIN.
+  -c CHAIN   CHAIN dependent transactions per task (default 1). The first read of
+             step k > 0 is the slot the last transfer of step k-1 wrote. Needs R >= 1.
+             The done bit is set in the last step; -F applies to every step.
+  -u NS      non-transactional spin per task; -e makes it exponential with mean NS.
+  -t THREADS thread count (power of two).
+
+Output
+------
+  Time = <seconds>
+  txbench verify: PASS   |   txbench verify: FAIL <reason>
+  access_hash=0x<16 hex>          FNV-1a over (task id, indices) of all generated
+                                  accesses; computed in the main thread before the
+                                  parallel region; identical across configs/threads
+  committed:<n>, aborted:<n>      printed by lib/thread.c (TM_STATISTICS3)
+
+Verification (all must hold): the array sum is unchanged; the final task counter equals
+TASKS; the done bitmap has every task's bit set; no bit was set twice (a transactional
+read-check-set increments a dup counter, which must be 0). The bitmap places task t in
+word t mod ceil(TASKS/64), bit t div ceil(TASKS/64), so tasks that run close in time
+write different words. The process exits with status 1 on FAIL.
+
+Build: make -f Makefile.stm (see CLAUDE.md for the configurations).
+Check: scripts/revision/check_txbench.sh

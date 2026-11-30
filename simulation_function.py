@@ -19,7 +19,8 @@ directories = [
     'stamp-master/kmeans',
     'stamp-master/labyrinth',
     'stamp-master/genome',
-    'stamp-master/ssca2'
+    'stamp-master/ssca2',
+    'stamp-master/txbench'
 ]
 
 def parse_simulation_times():
@@ -233,7 +234,8 @@ def run_tests(log_file="output.stm", threads=16, benchmarks=None, RSS=False):
         "vacation_high": "./vacation/vacation -n4 -q60 -u90 -r1048576 -t4194304 -c",
         "genome": "./genome/genome -g16384 -s64 -n16777216 -t",
         "labyrinth": "./labyrinth/labyrinth -i labyrinth/inputs/random-x512-y512-z7-n512.txt -t",
-        "ssca2": "./ssca2/ssca2 -s20 -i1.0 -u1.0 -l3 -p3 -t"
+        "ssca2": "./ssca2/ssca2 -s20 -i1.0 -u1.0 -l3 -p3 -t",
+        "txbench": "./txbench/txbench -r8 -w8 -s14 -z0 -T1000000 -t"
     }
 
     tests = []
