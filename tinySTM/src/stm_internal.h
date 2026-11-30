@@ -566,6 +566,10 @@ extern __thread unsigned long long breakdown_switch_time;
 extern __thread struct timespec profiling_start_time;
 #endif /* SWITCH_STM_TIME_PROFILE */
 
+#ifdef STM_THROUGHPUT_SAMPLE
+#include "tput_sampler.h"
+#endif /* STM_THROUGHPUT_SAMPLE */
+
 #ifdef TM_STATISTICS3
 extern __thread long num_aborted;
 extern __thread long num_committed;
@@ -1701,6 +1705,9 @@ stm_rollback(stm_tx_t *tx, unsigned int reason)
 #ifdef TM_STATISTICS3
   num_aborted++;
 #endif /* TM_STATISTICS3 */
+#ifdef STM_THROUGHPUT_SAMPLE
+  tput_on_abort();
+#endif /* STM_THROUGHPUT_SAMPLE */
 
 #ifdef STM_LATENCY_PROFILE
   tx->lat_aborts++;
@@ -2272,6 +2279,9 @@ int_stm_commit(stm_tx_t *tx)
 #ifdef TM_STATISTICS3
   num_committed++;
 #endif /* TM_STATISTICS3 */
+#ifdef STM_THROUGHPUT_SAMPLE
+  tput_on_commit();
+#endif /* STM_THROUGHPUT_SAMPLE */
 #ifdef STM_LATENCY_PROFILE
   stm_lat_commit(tx);
 #endif /* STM_LATENCY_PROFILE */

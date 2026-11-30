@@ -494,6 +494,9 @@ stm_init(void)
   }
 #endif /* SIGNAL_HANDLER */
   _tinystm.initialized = 1;
+#ifdef STM_THROUGHPUT_SAMPLE
+  tput_init();
+#endif /* STM_THROUGHPUT_SAMPLE */
 
 #if defined(SWITCH_STM_TIME_PROFILE) || defined(SWITCH_STM_METRIC_PROFILE)
   atexit(stm_profiling_print_summary);
@@ -536,6 +539,10 @@ stm_exit(void)
 #endif /* SHRINK_ENABLE */
 
   stm_quiesce_exit();
+
+#ifdef STM_THROUGHPUT_SAMPLE
+  tput_finish(stdout);
+#endif /* STM_THROUGHPUT_SAMPLE */
 
 #ifdef EPOCH_GC
   gc_exit();

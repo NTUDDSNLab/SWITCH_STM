@@ -32,3 +32,4 @@ results/
 __pycache__/
 tests/switcher/build/
 tests/lat/build/
+tests/tput/build/
