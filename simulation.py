@@ -75,10 +75,10 @@ for _p in NEW_SWITCH_POLICIES:
 parser.add_argument('-time_profile', action='store_true', help='[Configuration] Enable SWITCH_STM time profile')
 parser.add_argument('-profile', action='store_true', help='[Configuration] Enable both time breakdown and PSCR profiling')
 parser.add_argument('-rss', action='store_true', help='[Configuration] Measure memory usage with /usr/bin/time -v')
-parser.add_argument('-cmax', type=int, default=5, help='[Modifier] MAX_COR_PER_THREAD for switch configurations (default: 5)')
-parser.add_argument('-latency', action='store_true', help='[Modifier] Enable STM_LATENCY_PROFILE')
-parser.add_argument('-tput', action='store_true', help='[Modifier] Enable STM_THROUGHPUT_SAMPLE')
-parser.add_argument('-swdbg', action='store_true', help='[Modifier] Enable SWITCH_STM_DEBUG_STATS')
+parser.add_argument('-cmax', type=int, default=5, help='[Modifier] MAX_COR_PER_THREAD for switch configurations (default: 5); another value adds _cmax<N> to the log name')
+parser.add_argument('-latency', action='store_true', help='[Modifier] Enable STM_LATENCY_PROFILE (log name: _LAT)')
+parser.add_argument('-tput', action='store_true', help='[Modifier] Enable STM_THROUGHPUT_SAMPLE (log name: _TS)')
+parser.add_argument('-swdbg', action='store_true', help='[Modifier] Enable SWITCH_STM_DEBUG_STATS (log name: _SWDBG)')
 
 
 simulation_times = parser.parse_args().simulation_times

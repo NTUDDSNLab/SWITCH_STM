@@ -32,7 +32,8 @@ def parse_log_files(log_dir, output_csv='stm_results.csv'):
         'vacation_high': r'Executing: ./vacation/vacation -n4 -q60 -u90',
         'genome': r'Executing: ./genome/genome',
         'labyrinth': r'Executing: ./labyrinth/labyrinth',
-        'ssca2': r'Executing: ./ssca2/ssca2'
+        'ssca2': r'Executing: ./ssca2/ssca2',
+        'txbench': r'Executing: ./txbench/txbench'
     }
     
     time_patterns = TIME_PATTERNS
@@ -72,19 +73,19 @@ def parse_log_files(log_dir, output_csv='stm_results.csv'):
             print(f"Error reading {log_file}: {e}")
             continue
         
-        # Find all benchmark starts
-        starts = []
-        for name, pattern in exec_patterns.items():
-            for match in re.finditer(pattern, content):
-                starts.append((match.start(), name))
-        
-        starts.sort()
-        
-        for i in range(len(starts)):
-            start_idx, benchmark_name = starts[i]
-            # End of this chunk is the start of next benchmark or EOF
-            end_idx = starts[i+1][0] if i + 1 < len(starts) else len(content)
+        # Every 'Executing:' line starts a chunk, which ends at the next one (or EOF), whether or
+        # not its command is a known benchmark: a block of another program (e.g. txbench, whose
+        # 'Time = ' line matches genome's and vacation's patterns) must never be absorbed into the
+        # preceding benchmark's chunk. Blocks of unknown commands are skipped.
+        starts = [m.start() for m in re.finditer(r'Executing: ', content)]
+
+        for i, start_idx in enumerate(starts):
+            end_idx = starts[i + 1] if i + 1 < len(starts) else len(content)
             chunk = content[start_idx:end_idx]
+            benchmark_name = next((name for name, pattern in exec_patterns.items()
+                                   if re.match(pattern, chunk)), None)
+            if benchmark_name is None:
+                continue
             
             # Extract Time
             time_match = re.search(time_patterns[benchmark_name], chunk)

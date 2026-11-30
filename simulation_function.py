@@ -56,6 +56,28 @@ EXTRA_DEFINE_FLAGS = ['STM_LATENCY_PROFILE', 'STM_THROUGHPUT_SAMPLE', 'SWITCH_ST
 TIME_PROFILE = 'SWITCH_STM_TIME_PROFILE'
 METRIC_PROFILE = 'SWITCH_STM_METRIC_PROFILE'
 
+# Log names. A build modifier must change the log name, or generate_csv.py / plot_csv.py would
+# average e.g. cmax-1 with cmax-5 runs. log_label() appends, in this order: _cmax<N> for a switch
+# build whose cmax is given and is not DEFAULT_CMAX (the convention of
+# scripts/revision/experiments.Run.tag), then one suffix per instrumentation flag (the CONFIG
+# keys of revlib.EXTRA_KEYS). The caller adds _TP / _Profile after it, as before. With no
+# modifier the name is the configuration label alone, as before.
+DEFAULT_CMAX = 5
+EXTRA_LOG_SUFFIXES = [('STM_LATENCY_PROFILE', 'LAT'), ('STM_THROUGHPUT_SAMPLE', 'TS'),
+                      ('SWITCH_STM_DEBUG_STATS', 'SWDBG'), ('SWITCH_STM_METRIC_PROFILE', 'MP')]
+
+
+def log_label(label, cmax=None, extra_defines=None):
+    """'switch_laf_CI', 1, ['STM_LATENCY_PROFILE'] -> 'switch_laf_CI_cmax1_LAT'."""
+    name = label
+    if cmax is not None and int(cmax) != DEFAULT_CMAX:
+        name += f'_cmax{int(cmax)}'
+    flags = set(extra_defines or [])
+    for flag, suffix in EXTRA_LOG_SUFFIXES:
+        if flag in flags:
+            name += '_' + suffix
+    return name
+
 # Config toggles. Every toggled line is found by a line-anchored regex: optional blanks, any
 # number of '#' comment prefixes, then the directive. The patterns use [ \t] only, so they never
 # span lines, and each toggle requires exactly one matching line. Enabling removes every '#';
@@ -364,9 +386,8 @@ def simulate_suicide(simulation_times=1, threads_list=[16], log_path="./log", TP
     #Run the test
     for i in range(simulation_times):
         for threads in threads_list:
-            log_name = f"suicide_{threads}.stm"
-            if TP:
-                log_name = f"suicide_TP_{threads}.stm"
+            label = log_label('suicide', extra_defines=extra_defines)
+            log_name = f"{label}_TP_{threads}.stm" if TP else f"{label}_{threads}.stm"
             log_file = os.path.join(log_path, log_name)
             run_tests(log_file=log_file, threads=threads, benchmarks=benchmarks, RSS=RSS)
         current_time = subprocess.run(["date", "+%Y-%m-%d %H:%M:%S"], capture_output=True, text=True).stdout.strip()
@@ -422,9 +443,8 @@ def simulate_polka(simulation_times=1, threads_list=[16], log_path="./log", TP=F
     #Run the test
     for i in range(simulation_times):
         for threads in threads_list:
-            log_name = f"polka_{threads}.stm"
-            if TP:
-                log_name = f"polka_TP_{threads}.stm"
+            label = log_label('polka', extra_defines=extra_defines)
+            log_name = f"{label}_TP_{threads}.stm" if TP else f"{label}_{threads}.stm"
             log_file = os.path.join(log_path, log_name)
             run_tests(log_file=log_file, threads=threads, benchmarks=benchmarks, RSS=RSS)
         current_time = subprocess.run(["date", "+%Y-%m-%d %H:%M:%S"], capture_output=True, text=True).stdout.strip()
@@ -471,9 +491,8 @@ def simulate_ats(simulation_times=1, threads_list=[16], log_path="./log", TP=Fal
     #Run the test
     for i in range(simulation_times):
         for threads in threads_list:
-            log_name = f"ats_{threads}.stm"
-            if TP:
-                log_name = f"ats_TP_{threads}.stm"
+            label = log_label('ats', extra_defines=extra_defines)
+            log_name = f"{label}_TP_{threads}.stm" if TP else f"{label}_{threads}.stm"
             log_file = os.path.join(log_path, log_name)
             run_tests(log_file=log_file, threads=threads, benchmarks=benchmarks, RSS=RSS)
         current_time = subprocess.run(["date", "+%Y-%m-%d %H:%M:%S"], capture_output=True, text=True).stdout.strip()
@@ -525,9 +544,8 @@ def simulate_shrink(simulation_times=1, threads_list=[16], log_path="./log", TP=
     #Run the test
     for i in range(simulation_times):
         for threads in threads_list:
-            log_name = f"shrink_{threads}.stm"
-            if TP:
-                log_name = f"shrink_TP_{threads}.stm"
+            label = log_label('shrink', extra_defines=extra_defines)
+            log_name = f"{label}_TP_{threads}.stm" if TP else f"{label}_{threads}.stm"
             log_file = os.path.join(log_path, log_name)
             run_tests(log_file=log_file, threads=threads, benchmarks=benchmarks, RSS=RSS)
         current_time = subprocess.run(["date", "+%Y-%m-%d %H:%M:%S"], capture_output=True, text=True).stdout.strip()
@@ -616,7 +634,8 @@ def simulate_switch_stm(simulation_times=1, threads_list=[16], schedule_policy='
         switch_log_name = f'switch_{schedule_policy}' + ('_CI' if CI else '')
     else:
         switch_log_name = 'some_wierd_switch_mode'
-    
+    switch_log_name = log_label(switch_log_name, cmax, extra_defines)
+
     if PROFILE:
         switch_log_name += '_Profile'
  
