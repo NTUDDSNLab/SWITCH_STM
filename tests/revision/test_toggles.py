@@ -315,6 +315,35 @@ class ToggleTest(unittest.TestCase):
             sf._toggle_stamp_flag(stm, 'BA', True)
 
 
+class MetricProfileCompileTest(unittest.TestCase):
+    """R23: SWITCH_STM_METRIC_PROFILE without SWITCH_STM_TIME_PROFILE compiles libstm (it used
+    to fail in stm.c: breakdown_* thread-locals were defined under TIME_PROFILE only)."""
+
+    def test_libstm_compiles_with_metric_profile_only(self):
+        stm_dir = os.path.join(ROOT, 'tinySTM')
+        if not shutil.which('gcc') or not os.path.exists(os.path.join(stm_dir, 'libaco', 'aco.h')):
+            self.skipTest('gcc or the libaco headers are missing')
+        tree = Tree(working_files())
+        try:
+            tree.call(sf.reset_makefile_config_to_suicide)
+            tree.call(sf.reset_makefile_stm_config_to_suicide)
+            tree.call(sf.enable_switch_flags, ci=True)
+            tree.call(sf.apply_extra_defines, flags=[MP])
+            defines = [t for line in active(read(tree.path(MK)), 'DEFINES')
+                       for t in line.split('+=', 1)[1].split()]
+        finally:
+            tree.cleanup()
+        macros = stm_macros('DEFINES += ' + ' '.join(defines))
+        self.assertIn(MP, macros)
+        self.assertNotIn(TP, macros)
+        flags = ['-I./include', '-I./src', '-I./src/atomic_ops', '-I./libaco', '-I./../stamp-master/lib',
+                 '-DNDEBUG', '-D_REENTRANT', '-O2', '-march=native', '-DCOMPILE_FLAGS="check"'] + defines
+        for src in ('src/stm.c', 'src/switch_table.c', 'src/stm_config.c'):
+            p = subprocess.run(['gcc', '-fsyntax-only'] + flags + [src], cwd=stm_dir,
+                               capture_output=True, text=True)
+            self.assertEqual(p.returncode, 0, f'{src}:\n{p.stderr[-2000:]}')
+
+
 class BehaviourPreservedTest(unittest.TestCase):
     """Old code from BASE's config files vs new code from the working tree's, per configuration."""
 

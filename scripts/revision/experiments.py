@@ -5,6 +5,9 @@ benchmark, thread count). rev_run.py repeats each Run runs_required(exp, profile
 rebuilds once per configuration (Run.config_key).
 
 Calls made here where spec §6 leaves a detail open (each is in the Task 9 report):
+- E1: PSCR through SWITCH_STM_METRIC_PROFILE alone (CONFIG MP=1 TP=0), so E1's execution times
+  carry only the PSCR counters, not the TIME_PROFILE breakdown (rulings R20, R23). E8 is
+  uninstrumented.
 - E2: the Task 2 benchmark set (intruder, yada, vacation_high, kmeans_high) for rnd, laf,
   maf and the three new policies, no _CI; plus laf on genome and ssca2 for §4(g).
 - E6: R+W is split evenly into txbench -r and -w; T = 2^24 / (R+W), so every txbench run does
@@ -52,6 +55,7 @@ EPYC_PHASES = ['E8', 'E1', 'E7', 'E3', 'E4', 'E2', 'E5', 'E6abl', 'E6m4', 'E6m6'
 LAT = 'STM_LATENCY_PROFILE'
 TS = 'STM_THROUGHPUT_SAMPLE'
 SWDBG = 'SWITCH_STM_DEBUG_STATS'
+MP = 'SWITCH_STM_METRIC_PROFILE'   # PSCR counters only (no TIME_PROFILE timing), R20/R23
 
 STAMP10 = list(sf.DEFAULT_BENCHMARKS)
 POLICIES = sorted(sf.SCHEDULE_POLICY_MAP, key=sf.SCHEDULE_POLICY_MAP.get)   # rnd ... lafb
@@ -259,7 +263,8 @@ def build(exp, profile, default_policy=None):
         raise ValueError(f"unknown profile '{profile}' (expected one of {sorted(THREADS)})")
     T = THREADS[profile]
     if exp == 'E1':
-        return [_run(f'switch_{p}{s}', b, T) for p in POLICIES for s in ('', '_CI') for b in STAMP10]
+        return [_run(f'switch_{p}{s}', b, T, extra=[MP])
+                for p in POLICIES for s in ('', '_CI') for b in STAMP10]
     if exp == 'E2':
         runs = [_run(f'switch_{p}', b, T, extra=[SWDBG]) for p in E2_POLICIES for b in E2_BENCHES]
         return runs + [_run('switch_laf', b, T, extra=[SWDBG]) for b in E2_BARRIER_BENCHES]

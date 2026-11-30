@@ -166,7 +166,7 @@ __thread stm_tx_t* thread_tx = NULL;
 __thread long thread_gc = 0;
 #endif /* !SWITCH_STM */
 
-#ifdef SWITCH_STM_TIME_PROFILE
+#if defined(SWITCH_STM_TIME_PROFILE) || defined(SWITCH_STM_METRIC_PROFILE)
 __thread unsigned long long breakdown_commit_time = 0;
 __thread unsigned long long breakdown_abort_time = 0;
 __thread unsigned long long breakdown_wait_time = 0;
@@ -176,7 +176,7 @@ extern __thread unsigned long long breakdown_switch_tx_count;
 extern __thread unsigned long long breakdown_commit_after_switch_count;
 extern __thread bool t_just_switched;
 
-#endif
+#endif /* SWITCH_STM_TIME_PROFILE || SWITCH_STM_METRIC_PROFILE */
 
 #ifdef CONTENTION_INTENSITY
 __thread float contention_intensity = 0;

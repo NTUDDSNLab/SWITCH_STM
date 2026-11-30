@@ -56,6 +56,23 @@ class RegistryTest(unittest.TestCase):
         self.assertEqual({r.bench for r in ex.build('E1', 'epyc')}, set(ex.STAMP10))
         self.assertEqual(len(ex.STAMP10), 10)
 
+    def test_e1_pscr_instrumentation(self):
+        """R20/R23: E1 builds with SWITCH_STM_METRIC_PROFILE only (CONFIG MP=1 TP=0, STAMP
+        -DSWITCH_STM_METRIC_PROFILE without TIME_PROFILE); E8 stays uninstrumented."""
+        mp, tp = 'SWITCH_STM_METRIC_PROFILE', 'SWITCH_STM_TIME_PROFILE'
+        self.assertIn(mp, ex.sf.EXTRA_DEFINE_FLAGS)
+        for profile in ('local', 'epyc'):
+            runs = ex.build('E1', profile)
+            self.assertEqual({tuple(r.extra) for r in runs}, {(mp,)})
+            for r in runs:
+                cfg = ex.expected_config_for(r)
+                self.assertEqual((cfg['MP'], cfg['TP']), ('1', '0'))
+                st = ex.expected_stamp_flags_for(r)
+                self.assertEqual((st[mp], st[tp]), (True, False))
+            self.assertEqual(len({r.config_key for r in runs}), 14)
+            self.assertEqual({tuple(r.extra) for r in ex.build('E8', profile)}, {()})
+        self.assertIn('extra=' + mp, ex.describe_config(ex.build('E1', 'local')[0].config_key))
+
     def test_e6abl_cmax(self):
         runs = ex.build('E6abl', 'epyc')
         got = {(r.label, r.cmax if r.policy else None) for r in runs}
