@@ -1,0 +1,747 @@
+"""Tests for the revision log parser, the spec §8 checks and the plots (Task 10)."""
+import contextlib
+import csv
+import filecmp
+import importlib.util
+import io
+import math
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, ROOT)
+sys.dont_write_bytecode = True
+
+FIX = os.path.join(ROOT, 'tests', 'revision', 'fixtures')
+RESULTS = os.path.join(FIX, 'tree')
+PARSER = os.path.join(ROOT, 'tables', 'parse_revision.py')
+PLOTTER = os.path.join(ROOT, 'plot', 'plot_revision.py')
+
+
+def load(path, name):
+    """By path: a 'tables' or 'plot' package elsewhere on sys.path must not shadow them."""
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+pr = load(PARSER, 'parse_revision')
+
+CFG = {
+    'suicide': 'CONFIG: SWITCH_STM=0 POLICY=- CMAX=- CI=0 CM=SUICIDE POLKA=0 SHRINK=0 ATS=0 '
+               'DESIGN=WBETL LAT=0 TS=0 SWDBG=0 TP=0 MP=0',
+    'lafpc_CI': 'CONFIG: SWITCH_STM=1 POLICY=5 CMAX=5 CI=1 CM=SUICIDE POLKA=0 SHRINK=0 ATS=0 '
+                'DESIGN=WBETL LAT=0 TS=0 SWDBG=0 TP=0 MP=0',
+}
+INTRUDER = './intruder/intruder -a10 -l128 -n262144 -s1 -t 32'
+GENOME = './genome/genome -g16384 -s64 -n16777216 -t 32'
+
+
+def block(cmd, *lines):
+    return 'Executing: ' + cmd + '\n' + ''.join(l + '\n' for l in lines)
+
+
+def read_csv(path):
+    with open(path, newline='') as f:
+        return list(csv.DictReader(f))
+
+
+class TmpResults:
+    """A results/<exp>/fixhost tree in a temp dir, with logs given as text."""
+
+    def __init__(self, exp, logs, meta=None, rejected=None):
+        self.root = tempfile.mkdtemp(prefix='t10_')
+        self.dir = os.path.join(self.root, exp, 'fixhost')
+        os.makedirs(self.dir)
+        for name, text in logs.items():
+            with open(os.path.join(self.dir, name), 'w') as f:
+                f.write(text)
+        for name, text in (rejected or {}).items():
+            os.makedirs(os.path.join(self.dir, 'rejected'), exist_ok=True)
+            with open(os.path.join(self.dir, 'rejected', name), 'w') as f:
+                f.write(text)
+        import json
+        with open(os.path.join(self.dir, 'meta.json'), 'w') as f:
+            json.dump(meta or {'runner': 'scripts/revision/rev_run.py', 'runs_required': 1}, f)
+        self.exp = exp
+
+    def parse(self, **kw):
+        return pr.parse(self.root, [self.exp], **kw)
+
+    def cleanup(self):
+        shutil.rmtree(self.root)
+
+
+def checks_of(P, name):
+    return [c for c in P.checks.rows() if c['check'] == name]
+
+
+class FailedRunTest(unittest.TestCase):
+    def run_one(self, text, log='suicide_32.stm'):
+        t = TmpResults('E6abl', {log: text})
+        try:
+            P = t.parse()
+        finally:
+            t.cleanup()
+        self.assertEqual(len(P.runs), 1)
+        return P.runs[0], P
+
+    def test_failed_run_detected(self):
+        r, _ = self.run_one(block(INTRUDER, CFG['suicide'], 'Percent attack  = 10',
+                                  'committed:1, aborted:0 '))
+        self.assertFalse(r['ok'])
+        self.assertEqual(r['fail_reason'], 'no_time')
+        r, _ = self.run_one(block(INTRUDER, CFG['suicide'], 'Percent attack  = 10',
+                                  'RUN_FAILED: timeout cmd=' + INTRUDER))
+        self.assertEqual((r['ok'], r['fail_reason']), (False, 'timeout'))
+        r, _ = self.run_one(block(INTRUDER, CFG['suicide'], 'Timeout occurred after 600 seconds.'))
+        self.assertEqual(r['fail_reason'], 'timeout')
+
+    def test_crash_and_exit_codes(self):
+        for status, reason in (('exit=-11', 'crash'), ('exit=139', 'crash'), ('exit=1', 'run_failed'),
+                               ('exec_failed', 'run_failed')):
+            r, _ = self.run_one(block(INTRUDER, CFG['suicide'], f'RUN_FAILED: {status} cmd=x'))
+            self.assertEqual((r['ok'], r['fail_reason']), (False, reason), status)
+        r, _ = self.run_one(block(INTRUDER, CFG['suicide'], 'RUN_FAILED: exit=-11 cmd=x'))
+        self.assertIn('SIGSEGV', r['detail'])
+
+    def test_ok_run(self):
+        r, P = self.run_one(block(INTRUDER, CFG['suicide'], 'Elapsed time    = 7.808839 seconds',
+                                  'committed:23428157, aborted:985267210 '))
+        self.assertTrue(r['ok'])
+        self.assertEqual((r['time_s'], r['committed'], r['aborted']), (7.808839, 23428157, 985267210))
+        self.assertEqual((r['bench'], r['tag'], r['threads'], r['run_idx']), ('intruder', 'suicide', 32, 0))
+        # the temp tree has no runs.jsonl (rev_run.py writes one); nothing else may FAIL
+        self.assertEqual([c['check'] for c in P.checks.rows() if c['verdict'] == 'FAIL'], ['runs_jsonl'])
+
+    def test_genome_mismatch(self):
+        r, P = self.run_one(block(GENOME, CFG['suicide'], 'Time = 0.5', 'Sequence matches gene: no'))
+        self.assertEqual((r['ok'], r['fail_reason']), (False, 'genome_mismatch'))
+        self.assertEqual(checks_of(P, 'genome')[0]['verdict'], 'FAIL')
+        r, _ = self.run_one(block(GENOME, CFG['suicide'], 'Time = 0.5'))      # no check line at all
+        self.assertEqual((r['ok'], r['fail_reason']), (False, 'genome_mismatch'))
+        r, P = self.run_one(block(GENOME, CFG['suicide'], 'Time = 0.5', 'Sequence matches gene: yes'))
+        self.assertTrue(r['ok'])
+        self.assertEqual(checks_of(P, 'genome')[0]['verdict'], 'PASS')
+
+    def test_txbench_verify_fail(self):
+        cmd = './txbench/txbench -r1 -w1 -s14 -z0 -F3 -T8 -t 1'
+        r, P = self.run_one(block(cmd, CFG['suicide'], 'Time = 0.1', 'txbench verify: FAIL sum 1 != 2',
+                                  'access_hash=0x1', 'committed:16, aborted:24 ',
+                                  'RUN_FAILED: exit=1 cmd=' + cmd), log='suicide_1.stm')
+        self.assertEqual((r['ok'], r['fail_reason'], r['bench']), (False, 'verify_fail', 'txbench_rw2_F3'))
+        self.assertEqual(checks_of(P, 'txbench_verify')[0]['verdict'], 'FAIL')
+
+
+class ConfigTest(unittest.TestCase):
+    def test_config_mismatch_flagged(self):
+        wrong = CFG['lafpc_CI'].replace('POLICY=5', 'POLICY=2')
+        t = TmpResults('E8', {'switch_lafpc_CI_32.stm': block(INTRUDER, wrong, 'Elapsed time    = 4.0 seconds',
+                                                              'committed:1, aborted:0 ')})
+        try:
+            P = t.parse()
+            out = os.path.join(t.root, 'csv')
+            pr.write_all(P, out)
+            rows = read_csv(os.path.join(out, 'checks.csv'))
+        finally:
+            t.cleanup()
+        self.assertEqual(P.runs[0]['fail_reason'], 'config_mismatch')
+        self.assertIn('POLICY=2 (expected 5)', P.runs[0]['detail'])
+        cfg = [r for r in rows if r['check'] == 'config']
+        self.assertEqual([r['verdict'] for r in cfg], ['FAIL'])
+        self.assertIn('POLICY=2 expected 5', cfg[0]['detail'])
+
+    def test_rejected_block_is_a_failed_run(self):
+        t = TmpResults('E8', {}, rejected={'switch_lafpc_CI_32.stm': block(
+            INTRUDER, CFG['lafpc_CI'].replace('POLICY=5', 'POLICY=2'), 'Elapsed time    = 4.0 seconds')})
+        try:
+            P = t.parse()
+        finally:
+            t.cleanup()
+        self.assertEqual([(r['source'], r['ok'], r['fail_reason']) for r in P.runs],
+                         [('rejected', False, 'config_mismatch')])
+        self.assertEqual(checks_of(P, 'config')[0]['verdict'], 'FAIL')
+
+    def test_unparsable_log_name_still_listed(self):
+        t = TmpResults('E8', {'oops.stm': block(INTRUDER, CFG['suicide'], 'Elapsed time    = 4.0 seconds')})
+        try:
+            P = t.parse()
+        finally:
+            t.cleanup()
+        self.assertEqual([(r['ok'], r['fail_reason'], r['log']) for r in P.runs], [(False, 'unknown_label', 'oops.stm')])
+        self.assertEqual(checks_of(P, 'label')[0]['verdict'], 'FAIL')
+
+    def test_cmax_tag(self):
+        cfg = CFG['lafpc_CI'].replace('POLICY=5', 'POLICY=2').replace('CMAX=5', 'CMAX=1')
+        t = TmpResults('E6abl', {'switch_laf_CI_cmax1_32.stm': block(
+            INTRUDER, cfg, 'Elapsed time    = 4.0 seconds', 'committed:1, aborted:0 ')})
+        try:
+            P = t.parse()
+        finally:
+            t.cleanup()
+        r = P.runs[0]
+        self.assertEqual((r['label'], r['tag'], r['cmax'], r['ok']), ('switch_laf_CI', 'switch_laf_CI_cmax1', 1, True))
+
+
+LAT_OK = ['LAT_SUMMARY metric=L n=3 mean=10.0 p50=9 p90=12 p99=12 p999=12 max=12',
+          'LAT_HIST metric=L 9:2,12:1',
+          'LAT_SUMMARY metric=A n=3 mean=0.0 p50=0 p90=0 p99=0 p999=0 max=0', 'LAT_HIST metric=A 0:3',
+          'LAT_SUMMARY metric=W n=3 mean=0.0 p50=0 p90=0 p99=0 p999=0 max=0', 'LAT_HIST metric=W 0:3',
+          'LAT_SUMMARY metric=S n=3 mean=0.0 p50=0 p90=0 p99=0 p999=0 max=0', 'LAT_HIST metric=S 0:3']
+
+
+class LatTest(unittest.TestCase):
+    def parse(self, committed, lat, label='suicide'):
+        cfg = CFG[label if label == 'suicide' else 'lafpc_CI'].replace('LAT=0', 'LAT=1')
+        name = 'suicide_32.stm' if label == 'suicide' else 'switch_lafpc_CI_32.stm'
+        t = TmpResults('E3', {name: block(INTRUDER, cfg, 'Elapsed time    = 4.0 seconds',
+                                          f'committed:{committed}, aborted:0 ', *lat)})
+        try:
+            return t.parse()
+        finally:
+            t.cleanup()
+
+    def test_lat_n_equals_committed(self):
+        P = self.parse(3, LAT_OK)
+        self.assertEqual(checks_of(P, 'lat_n_committed')[0]['verdict'], 'PASS')
+        self.assertEqual(checks_of(P, 'lat_nonswitch_WS_zero')[0]['verdict'], 'PASS')
+        self.assertEqual(checks_of(P, 'lat_L_ge_W')[0]['verdict'], 'PASS')
+        self.assertEqual(len(P.lat), 4)
+        self.assertEqual({(h['metric'], h['idx'], h['count']) for h in P.lath if h['metric'] == 'L'},
+                         {('L', 9, 2), ('L', 12, 1)})
+        P = self.parse(4, LAT_OK)                                    # off by one
+        c = checks_of(P, 'lat_n_committed')[0]
+        self.assertEqual(c['verdict'], 'FAIL')
+        self.assertIn('n=3 != committed=4', c['detail'])
+
+    def test_lat_missing_in_ok_run(self):
+        P = self.parse(3, [])
+        c = checks_of(P, 'records')[0]
+        self.assertEqual(c['verdict'], 'FAIL')
+        self.assertIn('missing LAT', c['detail'])
+
+    def test_nonswitch_w_nonzero_fails(self):
+        lat = [l.replace('metric=W n=3 mean=0.0 p50=0 p90=0 p99=0 p999=0 max=0',
+                         'metric=W n=3 mean=1.0 p50=0 p90=3 p99=3 p999=3 max=3') for l in LAT_OK]
+        P = self.parse(3, lat)
+        self.assertEqual(checks_of(P, 'lat_nonswitch_WS_zero')[0]['verdict'], 'FAIL')
+
+    def test_switch_w_greater_than_l_fails(self):
+        lat = [l.replace('metric=W n=3 mean=0.0 p50=0 p90=0 p99=0 p999=0 max=0',
+                         'metric=W n=3 mean=11.0 p50=9 p90=12 p99=12 p999=12 max=13') for l in LAT_OK]
+        P = self.parse(3, lat, label='lafpc')
+        self.assertEqual(checks_of(P, 'lat_L_ge_W')[0]['verdict'], 'FAIL')
+        self.assertFalse(checks_of(P, 'lat_nonswitch_WS_zero'))
+
+    def test_bucket_bounds(self):
+        # tinySTM/src/lat_hist.c: exact below 32; then 32 sub-buckets per power of two
+        self.assertEqual(pr.lat_bucket_bounds(31), (31, 31))
+        self.assertEqual(pr.lat_bucket_bounds(32), (32, 32))
+        self.assertEqual(pr.lat_bucket_bounds(63), (63, 63))
+        self.assertEqual(pr.lat_bucket_bounds(64), (64, 65))
+        self.assertEqual(pr.lat_bucket_bounds(96), (128, 131))
+        self.assertEqual(pr.hist_quantile({9: 2, 12: 1}, 0.5, 12), 9)
+        self.assertEqual(pr.hist_quantile({9: 2, 12: 1}, 0.9, 12), 12)
+        self.assertEqual(pr.hist_quantile({100: 1}, 0.5, 70), 70)     # capped at max
+
+
+def ts_lines(rows, cpu=100, extras=None):
+    out = ['TS_BEGIN interval_us=10000']
+    for i, (t, c, a) in enumerate(rows):
+        out.append(f'TS {t} {c} {a}' + (f' {extras[i][0]} {extras[i][1]}' if extras else ''))
+    return out + ['TS_END', f'TS_CPU_US={cpu}']
+
+
+class TsTest(unittest.TestCase):
+    ROWS = [(40, 0, 0), (10040, 5, 1), (20040, 10, 2), (30040, 10, 2)]
+
+    def parse(self, committed, lines):
+        cfg = CFG['suicide'].replace('TS=0', 'TS=1')
+        t = TmpResults('E4', {'suicide_32.stm': block(INTRUDER, cfg, 'Elapsed time    = 4.0 seconds', *lines,
+                                                      f'committed:{committed}, aborted:2 ')})
+        try:
+            return t.parse()
+        finally:
+            t.cleanup()
+
+    def test_ts_last_equals_committed(self):
+        P = self.parse(10, ts_lines(self.ROWS))
+        self.assertEqual(checks_of(P, 'ts_last_committed')[0]['verdict'], 'PASS')
+        self.assertEqual(checks_of(P, 'ts_sampler_cpu')[0]['verdict'], 'PASS')
+        self.assertEqual(len(P.ts), 4)
+        P = self.parse(11, ts_lines(self.ROWS))
+        c = checks_of(P, 'ts_last_committed')[0]
+        self.assertEqual(c['verdict'], 'FAIL')
+        self.assertIn('last TS commits=10 != committed=11', c['detail'])
+
+    def test_ts_cpu_us_after_ts_end(self):
+        ts = pr.parse_ts('\n'.join(ts_lines(self.ROWS, cpu=6084)) + '\n')
+        self.assertEqual((ts['interval_us'], ts['cpu_us'], ts['problems']), (10000, 6084, []))
+        self.assertEqual(ts['rows'][-1], (30040, 10, 2))
+        bad = ts_lines(self.ROWS)
+        bad[-2], bad[-1] = bad[-1], bad[-2]                       # TS_CPU_US before TS_END
+        self.assertIn('TS_CPU_US before TS_END', pr.parse_ts('\n'.join(bad) + '\n')['problems'])
+        self.assertIn('no TS_END', pr.parse_ts('\n'.join(ts_lines(self.ROWS)[:-2]) + '\n')['problems'])
+        self.assertIsNone(pr.parse_ts('Time = 1.0\n'))
+
+    def test_sampler_cpu_limit(self):
+        P = self.parse(10, ts_lines(self.ROWS, cpu=400))           # 400 us of a 30 ms life: 1.3%
+        self.assertEqual(checks_of(P, 'ts_sampler_cpu')[0]['verdict'], 'FAIL')
+
+    def test_steady_state_windows(self):
+        # idle 0.5 s, then a 10 s active span: the rate ramps 0 -> 1000/s over its first 25%,
+        # then stays at 1000/s; 1 s idle tail. 10 ms samples.
+        samples, t0, span = [], 0.5, 10.0
+        for k in range(0, 1151):
+            t = k * 0.01
+            x = min(max(t - t0, 0.0), span)
+            c = 200.0 * x * x if x <= 2.5 else 1250.0 + 1000.0 * (x - 2.5)
+            samples.append((int(round(t * 1e6)), int(c)))
+        ss = pr.steady_state(samples)
+        self.assertAlmostEqual(ss['tput_mid50'], 1000.0, delta=10.0)
+        self.assertAlmostEqual(ss['tput_last50'], 1000.0, delta=10.0)
+        a, b = pr.active_span(samples)
+        self.assertLess(abs(a / 1e6 - t0), 0.1)
+        self.assertAlmostEqual(b / 1e6, t0 + span, delta=0.011)
+        self.assertTrue(math.isnan(pr.steady_state([(0, 5), (10, 5)])['tput_mid50']))
+
+    def test_calib_end(self):
+        vals = [8, 9, 10, 11] + [11 if i % 2 else 12 for i in range(12)]
+        samples = [(1000 * (i + 1), v, i) for i, v in enumerate(vals)]
+        self.assertEqual(pr.calib_end(samples), 4000 / 1e6)                 # the first 11
+        self.assertTrue(math.isnan(pr.calib_end(samples[:10])))           # < 10 cycles left
+        drift = [(1000 * i, 8 + i, i) for i in range(30)]                 # never settles
+        self.assertTrue(math.isnan(pr.calib_end(drift)))
+        # several samples per tuning cycle: still 10 cycles, not 10 samples
+        slow = [(1000 * i, 9, i // 3) for i in range(40)]
+        self.assertEqual(pr.calib_end(slow), 0.0)
+        self.assertTrue(math.isnan(pr.calib_end(slow[:30])))
+
+    def test_settle(self):
+        vals = [8, 9, 10, 11] + [11 if i % 2 else 12 for i in range(12)]
+        samples = [(1000 * (i + 1), v, i) for i, v in enumerate(vals)]
+        self.assertEqual(pr.settle(samples), 4000 / 1e6)
+        # an early ±1 window that later drifts away: calib_end fires at once, settle does not
+        drift = [(1000 * i, v, i) for i, v in enumerate([8] * 12 + [9, 10, 11, 10, 9, 8, 7, 6, 6, 7])]
+        self.assertEqual(pr.calib_end(drift), 0.0)
+        self.assertTrue(math.isnan(pr.settle(drift)))             # last stable stretch < 10 cycles
+        self.assertEqual(pr.settle(drift + [(1000 * (22 + i), 6, 22 + i) for i in range(8)]), 0.018)
+
+
+MCATS_CMD = '/opt/stmMCATS/stamp/intruder/intruder -a10 -l128 -n262144 -s1 -t32'
+MCATS_YADA = '/opt/stmMCATS/stamp/yada/yada -a15 -i /opt/stmMCATS/stamp/yada/inputs/ttimeu1000000.2 -t32'
+MCATS_CFG = 'CONFIG: MCATS=1 TS=1 TX_PER_CYCLE=1000 INIT_ADMITTED=8'
+
+
+class McatsTest(unittest.TestCase):
+    def test_mcats_block_format(self):
+        rows = [(73, 0, 0), (10081, 4, 9), (20082, 10, 20)]
+        ts = ts_lines(rows, cpu=50, extras=[(8, 0), (9, 1), (9, 2)])
+        text = block(MCATS_CMD, MCATS_CFG,
+                     'Threads: 32\tElapsed time: 7.564180\\tCommits: 10\\tAborts: 20\\n' + ts[0], *ts[1:],
+                     '\tThroughput: 3097250.009865')
+        text += block(MCATS_YADA, MCATS_CFG.replace('TS=1', 'TS=0'),
+                      'Threads: 32\tElapsed time: 1.969\\tCommits: 2588410\\tAborts: 37956476\\n\tThroughput: 1.0')
+        text += block(MCATS_YADA, MCATS_CFG, 'Segmentation fault (core dumped)', 'RUN_FAILED: exit=139 cmd=x')
+        t = TmpResults('E4', {'mcats_32.stm': text})
+        try:
+            P = t.parse()
+        finally:
+            t.cleanup()
+        r0, r1, r2 = P.runs
+        self.assertEqual((r0['ok'], r0['bench'], r0['time_s'], r0['committed'], r0['aborted']),
+                         (True, 'intruder', 7.56418, 10, 20))
+        self.assertEqual([(s['t_us'], s['extra1'], s['extra2']) for s in P.ts],
+                         [(73, 8, 0), (10081, 9, 1), (20082, 9, 2)])
+        self.assertEqual(checks_of(P, 'ts_last_committed')[0]['verdict'], 'PASS')
+        self.assertEqual(checks_of(P, 'records')[0]['verdict'], 'PASS')
+        # yada: E4 expects TS=1, this block says TS=0
+        self.assertEqual((r1['bench'], r1['time_s'], r1['fail_reason']), ('yada', 1.969, 'config_mismatch'))
+        self.assertEqual((r2['ok'], r2['fail_reason']), (False, 'crash'))
+
+    def test_mcats_genome_has_no_check_line(self):
+        cmd = '/opt/stmMCATS/stamp/genome/genome -g16384 -s64 -n16777216 -t32'
+        text = block(cmd, MCATS_CFG.replace('TS=1', 'TS=0'),
+                     'Threads: 32\tElapsed time: 6.318598\\tCommits: 2489228\\tAborts: 2\\n\tThroughput: 1.0')
+        t = TmpResults('E7', {'mcats_32.stm': text})
+        try:
+            P = t.parse()
+        finally:
+            t.cleanup()
+        self.assertEqual(P.runs[0]['bench'], 'genome')
+        self.assertEqual(P.runs[0]['fail_reason'], 'config_mismatch')   # E7 is built with TS=1
+        self.assertFalse(checks_of(P, 'genome'))
+
+
+PSCR = ['DEBUG: PSCR Summary called', '-----------<< PROFILE >>-----------', 'Total Commit Time: 0 ms',
+        'Total Abort Time:  0 ms', 'Total Wait Time:   0 ms', 'Total Switch Time: 0 ms',
+        'Total Other Time:  11667 ms', 'Total Switch Count: 330', 'Total Commit After Switch: 152',
+        'PSCR: 0.460606']
+
+
+class PscrTest(unittest.TestCase):
+    def parse(self, lines, status=None):
+        cfg = CFG['lafpc_CI'].replace('MP=0', 'MP=1')
+        extra = [f'RUN_FAILED: {status} cmd=x'] if status else []
+        t = TmpResults('E1', {'switch_lafpc_CI_32.stm': block(
+            GENOME, 'Creating gene and segments... ' + cfg, 'Time = 0.365394', 'Sequence matches gene: yes',
+            'committed:2500228, aborted:275699 ', *lines, *extra)})
+        try:
+            return t.parse()
+        finally:
+            t.cleanup()
+
+    def test_pscr_parsed(self):
+        P = self.parse(PSCR)
+        self.assertEqual([(p['switch_count'], p['commit_after_switch'], p['pscr']) for p in P.pscr],
+                         [(330, 152, 0.460606)])
+        self.assertEqual(checks_of(P, 'pscr')[0]['verdict'], 'PASS')
+        self.assertEqual(checks_of(P, 'records')[0]['verdict'], 'PASS')
+
+    def test_pscr_missing_or_wrong(self):
+        P = self.parse([])
+        self.assertEqual(checks_of(P, 'records')[0]['verdict'], 'FAIL')
+        P = self.parse(PSCR[:-1] + ['PSCR: 0.5'])
+        self.assertEqual(checks_of(P, 'pscr')[0]['verdict'], 'FAIL')
+        P = self.parse(PSCR[:-2])                                 # truncated record
+        self.assertEqual(checks_of(P, 'pscr')[0]['verdict'], 'FAIL')
+        P = self.parse([], status='exit=-11')                     # crashed: no atexit, no record expected
+        self.assertFalse(checks_of(P, 'records'))
+        self.assertEqual(P.runs[0]['fail_reason'], 'crash')
+
+
+class SwdbgTest(unittest.TestCase):
+    def parse(self, label, resumes, max_bypass):
+        pol = {'switch_lafpc': 5, 'switch_lafb': 6}[label]
+        cfg = CFG['lafpc_CI'].replace('POLICY=5', f'POLICY={pol}').replace('CI=1', 'CI=0') \
+            .replace('SWDBG=0', 'SWDBG=1')
+        rec = (f'SWDBG resumes={resumes} unswitchable_excl=0 max_bypass={max_bypass} destroyed_unfinished=0 '
+               'prechecks=9 precheck_hits=1 fallbacks=0')
+        t = TmpResults('E2', {f'{label}_32.stm': block(INTRUDER, cfg, 'Elapsed time    = 4.0 seconds',
+                                                       'committed:1, aborted:0 ', rec)})
+        try:
+            return t.parse()
+        finally:
+            t.cleanup()
+
+    def test_resume_coverage(self):
+        P = self.parse('switch_lafpc', '2000,64,64,64,64', 99)
+        self.assertEqual(checks_of(P, 'swdbg_resume_all')[0]['verdict'], 'PASS')
+        self.assertEqual((P.swdbg[0]['resumes'], P.swdbg[0]['resumes_min'], P.swdbg[0]['n_cor']),
+                         ('2000,64,64,64,64', 64, 5))
+        # start-only resumes of coroutines 1-4 (one decision per thread each): the §4(e) pattern
+        c = checks_of(self.parse('switch_lafpc', '2000,32,32,32,32', 99), 'swdbg_resume_all')[0]
+        self.assertEqual(c['verdict'], 'FAIL')
+        self.assertIn('index 1 < 64', c['detail'])
+
+    def test_lafb_bypass_bound(self):
+        self.assertEqual(checks_of(self.parse('switch_lafb', '99,99,99,99,99', 14), 'swdbg_lafb_bound')[0]['verdict'],
+                         'PASS')
+        self.assertEqual(checks_of(self.parse('switch_lafb', '99,99,99,99,99', 15), 'swdbg_lafb_bound')[0]['verdict'],
+                         'FAIL')
+
+
+MB = {('m1', 'aco_private_stack', '5'): 13.0, ('m1', 'rand_call', '0'): 9.0,
+      ('m2', 'policy2', '5'): 3.0, ('m2', 'policy5_hit0', '5'): 11.0, ('m2', 'policy5_hit50', '5'): 99.0,
+      ('m3', 'check_hot', '64'): 32.0, ('m3', 'check_hot', '256'): 128.0,
+      ('m3', 'copy_hot', '64'): 16.0, ('m3', 'copy_hot', '256'): 64.0,
+      ('m3', 'check_cold', '64'): 640.0, ('m3', 'check_cold', '256'): 2560.0,
+      ('m3', 'copy_cold', '64'): 320.0, ('m3', 'copy_cold', '256'): 1280.0}
+
+
+class M4Test(unittest.TestCase):
+    def test_r18_formula(self):
+        # policy 2: m1 switch + m2 policy2 + check_hot((n_r+n_w)/2) + copy_hot(n_r) + copy_hot(n_w) + rand
+        d = pr.m4_predict(MB, 2, 5, 64.0, 256.0)
+        self.assertEqual(d['n_check'], 160.0)
+        self.assertAlmostEqual(d['m3_check_hot_ns'], 80.0)         # power law, slope 1: 0.5 ns/entry
+        self.assertEqual((d['m3_copy_r_hot_ns'], d['m3_copy_w_hot_ns']), (16.0, 64.0))
+        self.assertAlmostEqual(d['pred_hot_ns'], 13 + 3 + 80 + 16 + 64 + 9)
+        self.assertAlmostEqual(d['pred_cold_ns'], 13 + 3 + 1600 + 320 + 1280 + 9)
+        self.assertEqual(d['m2_variant'], 'policy2')
+        self.assertEqual(d['extrapolated'], [])
+        # policies 4-6: m2 policy<n>_hit0 (stub oracle) plus one candidate's full precheck scan
+        d = pr.m4_predict(MB, 5, 5, 64.0, 64.0)
+        self.assertEqual(d['m2_variant'], 'policy5_hit0')
+        self.assertAlmostEqual(d['pred_hot_ns'], 13 + 11 + 32 + 16 + 16 + 9)
+        # below the smallest measured N: the first segment's power law, flagged
+        d = pr.m4_predict(MB, 2, 5, 4.0, 3.0)
+        self.assertAlmostEqual(d['m3_check_hot_ns'], 3.5 * 0.5)
+        self.assertTrue(d['extrapolated'])
+        with self.assertRaises(KeyError):
+            pr.m4_predict(MB, 2, 9, 4.0, 3.0)                       # no cmax=9 rows
+
+    def test_interp_loglog(self):
+        pts = {64.0: 37.237, 256.0: 112.714}
+        v, x = pr.interp_loglog(pts, 128.0)
+        self.assertAlmostEqual(v, math.sqrt(37.237 * 112.714))
+        self.assertFalse(x)
+        self.assertEqual(pr.interp_loglog(pts, 256.0), (112.714, False))
+
+    def test_m4_consistency(self):
+        self.assertEqual(pr.m4_verdict(110.0, 100.0)[0], True)
+        self.assertEqual(pr.m4_verdict(75.5, 100.0)[0], True)
+        self.assertEqual(pr.m4_verdict(124.9, 100.0)[0], True)
+        self.assertEqual(pr.m4_verdict(125.1, 100.0)[0], False)
+        self.assertEqual(pr.m4_verdict(74.0, 100.0)[0], False)
+        self.assertEqual(pr.m4_verdict(-58.0, 31.8)[0], False)
+        self.assertAlmostEqual(pr.m4_verdict(140.0, 100.0)[1], 0.40)
+
+    def test_m4_check_on_fixture(self):
+        # make_fixtures.py puts laf_CI at +10% (rw 2, 8) and lafpc_CI at -5% (rw 2) / +40% (rw 8)
+        P = pr.parse(RESULTS, ['E6m4'])
+        got = {(m['tag'], m['rw']): m['verdict'] for m in P.m4}
+        self.assertEqual(got, {('switch_laf_CI', 2): 'PASS', ('switch_laf_CI', 8): 'PASS',
+                               ('switch_lafpc_CI', 2): 'PASS', ('switch_lafpc_CI', 8): 'FAIL'})
+        rel = {(m['tag'], m['rw']): m['rel_err'] for m in P.m4}
+        self.assertAlmostEqual(rel[('switch_laf_CI', 2)], 0.10, delta=0.002)
+        self.assertAlmostEqual(rel[('switch_lafpc_CI', 8)], 0.40, delta=0.002)
+        m = next(m for m in P.m4 if (m['tag'], m['rw']) == ('switch_laf_CI', 2))
+        self.assertEqual((m['n_r'], m['n_w'], m['aborts_switch_med'], m['n_switch']), (4.0, 3.0, 25165824, 2))
+        c = {c['subject']: c['verdict'] for c in checks_of(P, 'm4_consistency')}
+        self.assertEqual(c['E6m4/fixhost/switch_lafpc_CI/txbench_rw8_F3'], 'FAIL')
+
+    def test_m4_without_mb_fails_loudly(self):
+        tmp = tempfile.mkdtemp()
+        try:
+            shutil.copytree(os.path.join(RESULTS, 'E6m4'), os.path.join(tmp, 'E6m4'))
+            P = pr.parse(tmp, ['E6m4'])
+        finally:
+            shutil.rmtree(tmp)
+        c = checks_of(P, 'm4_consistency')
+        self.assertEqual([x['verdict'] for x in c], ['FAIL'])
+        self.assertIn('no mb.csv', c[0]['detail'])
+
+    def test_txbench_set_sizes(self):
+        # R+W = 2: 1 read + read/write of s and d + the done word (read and written)
+        self.assertEqual(pr.txbench_set_sizes(1, 1, 14), (4.0, 3.0))
+        # R = W = 256 over 2^12 lock stripes: closed-form expectation n_r ≈ 256 + 512 + 1 −
+        # Σ_j (4j−3)/4096 ≈ 737.1, n_w ≈ 513 − C(512,2)−256 pairs / 2^14 ≈ 505.0
+        n_r, n_w = pr.txbench_set_sizes(256, 256, 14)
+        self.assertAlmostEqual(n_r, 737.1, delta=737.1 * 0.01)
+        self.assertAlmostEqual(n_w, 505.0, delta=505.0 * 0.01)
+
+
+class BenchIdentityTest(unittest.TestCase):
+    def test_benchmark_map_names(self):
+        import simulation_function as sf
+        for name, cmd in sf.BENCHMARK_MAP.items():
+            if name != 'txbench':
+                self.assertEqual(pr.identify_bench(f'{cmd} 128', 128), name)
+        # parse_profile.py swaps these; BENCHMARK_MAP and STAMP say -m40 and -n2 are LOW
+        self.assertEqual(pr.identify_bench(sf.BENCHMARK_MAP['kmeans_low'] + ' 4', 4), 'kmeans_low')
+        self.assertIn('-m40', sf.BENCHMARK_MAP['kmeans_low'])
+        self.assertIn('-n2 ', sf.BENCHMARK_MAP['vacation_low'])
+
+    def test_mcats_and_long_and_txbench(self):
+        self.assertEqual(pr.identify_bench(
+            '/x/stmMCATS/stamp/kmeans/kmeans -m15 -n15 -t0.00001 -i /x/stmMCATS/stamp/kmeans/inputs/'
+            'random-n65536-d32-c16.txt -p32', 32), 'kmeans_high')
+        self.assertEqual(pr.identify_bench(MCATS_YADA, 32), 'yada')
+        self.assertEqual(pr.identify_bench('./genome/genome -g65536 -s64 -n134217728 -t 128', 128), 'genome_long')
+        self.assertEqual(pr.identify_bench('./intruder/intruder -a10 -l128 -n262144 -s1 -t 32', 16), None)
+        from scripts.revision import experiments as ex
+        for exp in ('E6m4', 'E6m6'):
+            for r in ex.build(exp, 'epyc'):
+                self.assertEqual(pr.identify_bench(r.full_cmd, r.threads), r.bench)
+        for r in [r for r in ex.build('E7', 'local') if r.bench.endswith('_long')]:
+            self.assertEqual(pr.identify_bench(r.full_cmd, r.threads), r.bench)
+
+    def test_exp_extra_matches_registry(self):
+        from scripts.revision import experiments as ex
+        for exp in ex.EXPERIMENTS:
+            try:
+                runs = ex.build(exp, 'local')
+            except RuntimeError as e:                    # E4/E7 need the MCATS tree
+                self.skipTest(str(e))
+            extras = {tuple(sorted(r.extra)) for r in runs}
+            self.assertEqual(extras, {tuple(sorted(pr.EXP_EXTRA[exp]))}, exp)
+
+
+class FixtureTreeTest(unittest.TestCase):
+    """The whole fixture tree: every block lands in runs.csv; the planted defects are reported."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.out = tempfile.mkdtemp(prefix='t10_csv_')
+        cls.P = pr.parse(RESULTS, pr.EXPERIMENTS)
+        cls.checks = pr.write_all(cls.P, cls.out)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.out)
+
+    def test_fixture_tree_is_generated(self):
+        tmp = tempfile.mkdtemp()
+        try:
+            subprocess.run([sys.executable, os.path.join(FIX, 'make_fixtures.py'), os.path.join(tmp, 'r')],
+                           check=True, capture_output=True)
+            cmp = filecmp.dircmp(RESULTS, os.path.join(tmp, 'r'))
+            diffs = []
+
+            def walk(c, rel=''):
+                diffs.extend(os.path.join(rel, x) for x in c.left_only + c.right_only + c.diff_files)
+                for name, sub in c.subdirs.items():
+                    walk(sub, os.path.join(rel, name))
+            walk(cmp)
+            self.assertEqual(diffs, [], 'rerun tests/revision/fixtures/make_fixtures.py')
+        finally:
+            shutil.rmtree(tmp)
+
+    def test_no_silent_drops(self):
+        n = 0
+        for dirpath, _, files in os.walk(RESULTS):
+            for f in files:
+                if f.endswith('.stm'):
+                    with open(os.path.join(dirpath, f)) as fh:
+                        n += sum(1 for l in fh if l.startswith('Executing: '))
+        rows = read_csv(os.path.join(self.out, 'runs.csv'))
+        self.assertEqual(len(rows), n)
+        self.assertEqual(len({r['run_id'] for r in rows}), n)
+        for r in rows:
+            self.assertIn(r['ok'], ('True', 'False'))
+            self.assertEqual(r['ok'] == 'False', r['fail_reason'] != '', r['run_id'])
+
+    def test_planted_defects(self):
+        rows = read_csv(os.path.join(self.out, 'runs.csv'))
+        failed = sorted((r['exp'], r['tag'], r['bench'], r['fail_reason']) for r in rows if r['ok'] == 'False')
+        self.assertEqual(failed, [('E1', 'switch_lafpc_CI', 'intruder', 'crash'),
+                                  ('E7', 'mcats', 'yada', 'crash'),
+                                  ('E8', 'polka', 'yada', 'timeout'),
+                                  ('E8', 'shrink', 'genome', 'genome_mismatch'),
+                                  ('E8', 'switch_lafb_CI', 'intruder', 'config_mismatch')])
+        fails = {(c['check'], c['subject']) for c in self.checks if c['verdict'] == 'FAIL'}
+        self.assertEqual(fails, {
+            ('complete', 'E1/fixhost/switch_lafpc_CI/intruder/t32'),
+            ('complete', 'E8/fixhost/polka/yada/t32'),
+            ('complete', 'E8/fixhost/shrink/genome/t32'),
+            ('complete', 'E7/fixhost/mcats/yada/t32'),
+            ('genome', 'E8/fixhost/shrink/genome/t32'),
+            ('config', 'E8/fixhost/switch_lafb_CI/intruder/t32'),
+            ('m4_consistency', 'E6m4/fixhost/switch_lafpc_CI/txbench_rw8_F3'),
+        })
+
+    def test_checks_that_pass(self):
+        verdicts = collections_counter(self.checks)
+        for name in ('config', 'records', 'lat_n_committed', 'lat_nonswitch_WS_zero', 'lat_L_ge_W',
+                     'ts_last_committed', 'ts_sampler_cpu', 'pscr', 'txbench_verify', 'txbench_hash',
+                     'swdbg_resume_all', 'swdbg_lafb_bound', 'runs_jsonl', 'provenance', 'mb_format',
+                     'mb_m1_iqr', 'e8_default', 'bench'):
+            self.assertIn(name, verdicts, name)
+            self.assertGreater(verdicts[name]['PASS'], 0, name)
+
+    def test_steady_state_and_calibration_in_runs_csv(self):
+        rows = [r for r in read_csv(os.path.join(self.out, 'runs.csv')) if r['exp'] == 'E4']
+        mc = next(r for r in rows if r['tag'] == 'mcats')
+        self.assertAlmostEqual(float(mc['calib_end_s']), 0.03004)        # 4th sample: the first 11
+        for r in rows:
+            self.assertGreater(float(r['tput_mid50']), 0)
+            self.assertGreater(float(r['tput_last50']), 0)
+        self.assertAlmostEqual(float(mc['settle_s']), 0.03004)
+        self.assertEqual([r['calib_end_s'] for r in rows if r['tag'] != 'mcats'], ['', ''])
+
+    def test_failures_table(self):
+        rows = read_csv(os.path.join(self.out, 'failures.csv'))
+        y = next(r for r in rows if (r['exp'], r['tag'], r['bench'], r['threads']) == ('E7', 'mcats', 'yada', '32'))
+        self.assertEqual((y['n_blocks'], y['n_ok'], y['n_failed'], y['reasons']), ('1', '0', '1', 'crash=1'))
+
+    def test_meta_new_default(self):
+        rows = read_csv(os.path.join(self.out, 'meta.csv'))
+        self.assertIn({'exp': 'E8', 'host': 'fixhost', 'key': 'new_default', 'value': 'switch_lafb_CI'}, rows)
+
+    def test_cli_exit_status(self):
+        out = os.path.join(self.out, 'cli')
+        p = subprocess.run([sys.executable, PARSER, RESULTS, '--exp', 'E8', '--out', out],
+                           capture_output=True, text=True)
+        self.assertEqual(p.returncode, 1)
+        self.assertIn('FAIL config E8/fixhost/switch_lafb_CI/intruder/t32', p.stderr)
+        p = subprocess.run([sys.executable, PARSER, RESULTS, '--exp', 'E3', '--out', out],
+                           capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        p = subprocess.run([sys.executable, PARSER, RESULTS, '--exp', 'E9', '--out', out],
+                           capture_output=True, text=True)
+        self.assertEqual(p.returncode, 2)
+
+
+def collections_counter(checks):
+    import collections
+    d = collections.defaultdict(collections.Counter)
+    for c in checks:
+        d[c['check']][c['verdict']] += 1
+    return d
+
+
+class PlotTest(unittest.TestCase):
+    """Every figure from the fixture CSVs (Step 4)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix='t10_plot_')
+        cls.csv = os.path.join(cls.tmp, 'csv')
+        pr.write_all(pr.parse(RESULTS, pr.EXPERIMENTS), cls.csv)
+        cls.pl = load(PLOTTER, 'plot_revision')
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp)
+
+    def test_all_figures(self):
+        out = os.path.join(self.tmp, 'fig')
+        p = subprocess.run([sys.executable, PLOTTER, self.csv, '--fig', 'all', '--out', out],
+                           capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        for name in self.pl.FIGURES:
+            exts = ('csv', 'tex') if name in self.pl.TABLES else ('png', 'pdf')
+            for ext in exts:
+                path = os.path.join(out, f'{name}.{ext}')
+                self.assertTrue(os.path.getsize(path) > 0, path)
+
+    def test_e8_table_uses_meta_default(self):
+        out = os.path.join(self.tmp, 'e8')
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.pl.main([self.csv, '--fig', 'e8_main_table', '--out', out])
+        rows = read_csv(os.path.join(out, 'e8_main_table.csv'))
+        self.assertEqual({r['default'] for r in rows}, {'switch_lafb_CI'})
+        g = next(r for r in rows if r['bench'] == 'genome' and r['config'] == 'shrink')
+        self.assertEqual((g['n_ok'], g['n_failed']), ('1', '1'))
+        self.assertAlmostEqual(float(g['mean_s']), 1.07)
+        self.assertAlmostEqual(float(g['speedup']), 1.07 / 1.03, places=4)
+        with open(os.path.join(out, 'e8_main_table.tex')) as f:
+            tex = f.read()
+        self.assertIn('switch\\_lafb\\_CI', tex)
+        self.assertIn('Geomean', tex)
+        self.assertIn('Failed runs', tex)
+
+    def test_mixed_thread_counts_need_a_choice(self):
+        import pandas as pd
+        mixed = os.path.join(self.tmp, 'mixed')
+        shutil.copytree(self.csv, mixed)
+        runs = pd.read_csv(os.path.join(mixed, 'runs.csv'))
+        extra = runs[runs['exp'] == 'E6abl'].copy()
+        extra['threads'] = 16
+        extra['run_id'] = extra['run_id'] + 'x'
+        pd.concat([runs, extra]).to_csv(os.path.join(mixed, 'runs.csv'), index=False)
+        out = os.path.join(mixed, 'fig')
+        p = subprocess.run([sys.executable, PLOTTER, mixed, '--fig', 'e6_ablation', '--out', out],
+                           capture_output=True, text=True)
+        self.assertEqual(p.returncode, 2)
+        self.assertIn('several thread counts', p.stderr)
+        p = subprocess.run([sys.executable, PLOTTER, mixed, '--fig', 'e6_ablation', '--out', out, '--threads', '16'],
+                           capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+
+    def test_missing_csv_is_an_error(self):
+        empty = os.path.join(self.tmp, 'empty')
+        os.makedirs(empty, exist_ok=True)
+        p = subprocess.run([sys.executable, PLOTTER, empty, '--fig', 'e1_policies', '--out', empty],
+                           capture_output=True, text=True)
+        self.assertNotEqual(p.returncode, 0)
+
+
+if __name__ == '__main__':
+    unittest.main()

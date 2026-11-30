@@ -1,0 +1,12 @@
+{
+  "hostname": "fixhost",
+  "switchstm": {
+    "hash": "f1x7ure0000000000000000000000000000000000",
+    "dirty": false
+  },
+  "experiment": "E5-microbench",
+  "cpu": 8,
+  "cpu2": 10,
+  "tsc_mhz": 1996.739,
+  "runner": "scripts/revision/rev_run.py"
+}

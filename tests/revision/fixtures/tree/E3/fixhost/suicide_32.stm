@@ -1,0 +1,38 @@
+Executing: ./intruder/intruder -a10 -l128 -n262144 -s1 -t 32
+CONFIG: SWITCH_STM=0 POLICY=- CMAX=- CI=0 CM=SUICIDE POLKA=0 SHRINK=0 ATS=0 DESIGN=WBETL LAT=1 TS=0 SWDBG=0 TP=0 MP=0
+Percent attack  = 10
+Max data length = 128
+Num flow        = 262144
+Random seed     = 1
+Num attack      = 29395
+Elapsed time    = 7.800000 seconds
+Num found       = 29395
+committed:1000, aborted:455 
+LAT_SUMMARY metric=L n=1000 mean=16690.2000 p50=8959 p90=16895 p99=62463 p999=62463 max=62463
+LAT_HIST metric=L 290:600,320:300,380:100
+LAT_SUMMARY metric=A n=1000 mean=1.5000 p50=0 p90=2 p99=9 p999=9 max=9
+LAT_HIST metric=A 0:600,2:300,9:100
+LAT_SUMMARY metric=W n=1000 mean=0.0000 p50=0 p90=0 p99=0 p999=0 max=0
+LAT_HIST metric=W 0:1000
+LAT_SUMMARY metric=S n=1000 mean=0.0000 p50=0 p90=0 p99=0 p999=0 max=0
+LAT_HIST metric=S 0:1000
+Executing: ./yada/yada -a15 -i yada/inputs/ttimeu1000000.2 -t 32
+CONFIG: SWITCH_STM=0 POLICY=- CMAX=- CI=0 CM=SUICIDE POLKA=0 SHRINK=0 ATS=0 DESIGN=WBETL LAT=1 TS=0 SWDBG=0 TP=0 MP=0
+Angle constraint = 15.000000
+Reading input... done.
+Initial number of mesh elements = 1999998
+Initial number of bad elements  = 267838
+Starting triangulation... done.
+Elapsed time                    = 1.600
+Final mesh size                 = 2839672
+Number of elements processed    = 493713
+Final mesh is valid.
+committed:1000, aborted:455 
+LAT_SUMMARY metric=L n=1000 mean=16690.2000 p50=8959 p90=16895 p99=62463 p999=62463 max=62463
+LAT_HIST metric=L 290:600,320:300,380:100
+LAT_SUMMARY metric=A n=1000 mean=1.5000 p50=0 p90=2 p99=9 p999=9 max=9
+LAT_HIST metric=A 0:600,2:300,9:100
+LAT_SUMMARY metric=W n=1000 mean=0.0000 p50=0 p90=0 p99=0 p999=0 max=0
+LAT_HIST metric=W 0:1000
+LAT_SUMMARY metric=S n=1000 mean=0.0000 p50=0 p90=0 p99=0 p999=0 max=0
+LAT_HIST metric=S 0:1000

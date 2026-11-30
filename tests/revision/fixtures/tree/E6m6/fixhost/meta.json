@@ -1,0 +1,26 @@
+{
+  "hostname": "fixhost",
+  "kernel": "6.8.0-fixture",
+  "switchstm": {
+    "hash": "f1x7ure0000000000000000000000000000000000",
+    "dirty": false
+  },
+  "stmMCATS": {
+    "hash": null,
+    "dirty": null
+  },
+  "date": "2026-11-30T12:00:00+08:00",
+  "argv": [
+    "scripts/revision/rev_run.py",
+    "E6m6",
+    "--profile",
+    "local"
+  ],
+  "experiment": "E6m6",
+  "profile": "local",
+  "runs_required": 1,
+  "yada_fix": "on",
+  "timeout_s": 600,
+  "env_CC": null,
+  "runner": "scripts/revision/rev_run.py"
+}

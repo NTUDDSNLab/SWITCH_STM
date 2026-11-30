@@ -1,0 +1,42 @@
+Executing: ./intruder/intruder -a10 -l128 -n262144 -s1 -t 32
+CONFIG: SWITCH_STM=1 POLICY=2 CMAX=5 CI=1 CM=SUICIDE POLKA=0 SHRINK=0 ATS=0 DESIGN=WBETL LAT=0 TS=0 SWDBG=0 TP=0 MP=0
+Percent attack  = 10
+Max data length = 128
+Num flow        = 262144
+Random seed     = 1
+Num attack      = 29395
+Elapsed time    = 4.100000 seconds
+Num found       = 29395
+committed:23428285, aborted:9067750 
+Executing: ./genome/genome -g16384 -s64 -n16777216 -t 32
+Creating gene and segments... CONFIG: SWITCH_STM=1 POLICY=2 CMAX=5 CI=1 CM=SUICIDE POLKA=0 SHRINK=0 ATS=0 DESIGN=WBETL LAT=0 TS=0 SWDBG=0 TP=0 MP=0
+done.
+Gene length     = 16384
+Segment length  = 64
+Number segments = 16777216
+Sequencing gene... done.
+Time = 0.570000
+Sequence matches gene: yes
+Deallocating memory... done.
+committed:2500228, aborted:255586 
+Executing: ./intruder/intruder -a10 -l128 -n262144 -s1 -t 32
+CONFIG: SWITCH_STM=1 POLICY=2 CMAX=5 CI=1 CM=SUICIDE POLKA=0 SHRINK=0 ATS=0 DESIGN=WBETL LAT=0 TS=0 SWDBG=0 TP=0 MP=0
+Percent attack  = 10
+Max data length = 128
+Num flow        = 262144
+Random seed     = 1
+Num attack      = 29395
+Elapsed time    = 4.150000 seconds
+Num found       = 29395
+committed:23428285, aborted:9067750 
+Executing: ./genome/genome -g16384 -s64 -n16777216 -t 32
+Creating gene and segments... CONFIG: SWITCH_STM=1 POLICY=2 CMAX=5 CI=1 CM=SUICIDE POLKA=0 SHRINK=0 ATS=0 DESIGN=WBETL LAT=0 TS=0 SWDBG=0 TP=0 MP=0
+done.
+Gene length     = 16384
+Segment length  = 64
+Number segments = 16777216
+Sequencing gene... done.
+Time = 0.580000
+Sequence matches gene: yes
+Deallocating memory... done.
+committed:2500228, aborted:255586 

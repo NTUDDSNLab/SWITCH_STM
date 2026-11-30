@@ -1,0 +1,11 @@
+Executing: ./intruder/intruder -a10 -l128 -n262144 -s1 -t 32
+CONFIG: SWITCH_STM=1 POLICY=6 CMAX=5 CI=0 CM=SUICIDE POLKA=0 SHRINK=0 ATS=0 DESIGN=WBETL LAT=0 TS=0 SWDBG=1 TP=0 MP=0
+Percent attack  = 10
+Max data length = 128
+Num flow        = 262144
+Random seed     = 1
+Num attack      = 29395
+Elapsed time    = 4.100000 seconds
+Num found       = 29395
+committed:23428285, aborted:8990353 
+SWDBG resumes=2000000,1900000,1800000,1700000,1600000 unswitchable_excl=0 max_bypass=12 destroyed_unfinished=0 prechecks=900000 precheck_hits=1200 fallbacks=30

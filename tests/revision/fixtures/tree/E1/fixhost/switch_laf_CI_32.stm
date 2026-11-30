@@ -1,0 +1,82 @@
+Executing: ./genome/genome -g16384 -s64 -n16777216 -t 32
+Creating gene and segments... CONFIG: SWITCH_STM=1 POLICY=2 CMAX=5 CI=1 CM=SUICIDE POLKA=0 SHRINK=0 ATS=0 DESIGN=WBETL LAT=0 TS=0 SWDBG=0 TP=0 MP=1
+done.
+Gene length     = 16384
+Segment length  = 64
+Number segments = 16777216
+Sequencing gene... done.
+Time = 0.800000
+Sequence matches gene: yes
+Deallocating memory... done.
+committed:2500228, aborted:275699 
+DEBUG: PSCR Summary called
+-----------<< PROFILE >>-----------
+Total Commit Time: 0 ms
+Total Abort Time:  0 ms
+Total Wait Time:   0 ms
+Total Switch Time: 0 ms
+Total Other Time:  11667 ms
+Total Switch Count: 330
+Total Commit After Switch: 152
+PSCR: 0.460606
+Executing: ./intruder/intruder -a10 -l128 -n262144 -s1 -t 32
+CONFIG: SWITCH_STM=1 POLICY=2 CMAX=5 CI=1 CM=SUICIDE POLKA=0 SHRINK=0 ATS=0 DESIGN=WBETL LAT=0 TS=0 SWDBG=0 TP=0 MP=1
+Percent attack  = 10
+Max data length = 128
+Num flow        = 262144
+Random seed     = 1
+Num attack      = 29395
+Elapsed time    = 4.050000 seconds
+Num found       = 29395
+committed:23428285, aborted:9000000 
+DEBUG: PSCR Summary called
+-----------<< PROFILE >>-----------
+Total Commit Time: 0 ms
+Total Abort Time:  0 ms
+Total Wait Time:   0 ms
+Total Switch Time: 0 ms
+Total Other Time:  11667 ms
+Total Switch Count: 9000
+Total Commit After Switch: 5000
+PSCR: 0.555556
+Executing: ./genome/genome -g16384 -s64 -n16777216 -t 32
+Creating gene and segments... CONFIG: SWITCH_STM=1 POLICY=2 CMAX=5 CI=1 CM=SUICIDE POLKA=0 SHRINK=0 ATS=0 DESIGN=WBETL LAT=0 TS=0 SWDBG=0 TP=0 MP=1
+done.
+Gene length     = 16384
+Segment length  = 64
+Number segments = 16777216
+Sequencing gene... done.
+Time = 0.810000
+Sequence matches gene: yes
+Deallocating memory... done.
+committed:2500228, aborted:275700 
+DEBUG: PSCR Summary called
+-----------<< PROFILE >>-----------
+Total Commit Time: 0 ms
+Total Abort Time:  0 ms
+Total Wait Time:   0 ms
+Total Switch Time: 0 ms
+Total Other Time:  11667 ms
+Total Switch Count: 331
+Total Commit After Switch: 152
+PSCR: 0.459215
+Executing: ./intruder/intruder -a10 -l128 -n262144 -s1 -t 32
+CONFIG: SWITCH_STM=1 POLICY=2 CMAX=5 CI=1 CM=SUICIDE POLKA=0 SHRINK=0 ATS=0 DESIGN=WBETL LAT=0 TS=0 SWDBG=0 TP=0 MP=1
+Percent attack  = 10
+Max data length = 128
+Num flow        = 262144
+Random seed     = 1
+Num attack      = 29395
+Elapsed time    = 4.070000 seconds
+Num found       = 29395
+committed:23428285, aborted:9000001 
+DEBUG: PSCR Summary called
+-----------<< PROFILE >>-----------
+Total Commit Time: 0 ms
+Total Abort Time:  0 ms
+Total Wait Time:   0 ms
+Total Switch Time: 0 ms
+Total Other Time:  11667 ms
+Total Switch Count: 9001
+Total Commit After Switch: 5000
+PSCR: 0.555494

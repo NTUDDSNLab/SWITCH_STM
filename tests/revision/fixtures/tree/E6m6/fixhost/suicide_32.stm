@@ -1,0 +1,28 @@
+Executing: ./txbench/txbench -r1 -w1 -s10 -z0 -T8388608 -t 32
+CONFIG: SWITCH_STM=0 POLICY=- CMAX=- CI=0 CM=SUICIDE POLKA=0 SHRINK=0 ATS=0 DESIGN=WBETL LAT=0 TS=0 SWDBG=0 TP=0 MP=0
+txbench: r=1 w=1 S=2^10 theta=0.00 tasks=8388608 fails=0 chain=1 work_ns=0 exp=0 threads=1
+Time = 3.000000
+txbench verify: PASS
+access_hash=0x00020a00000000000
+committed:16777248, aborted:2000 
+Executing: ./txbench/txbench -r1 -w1 -s20 -z120 -T8388608 -t 32
+CONFIG: SWITCH_STM=0 POLICY=- CMAX=- CI=0 CM=SUICIDE POLKA=0 SHRINK=0 ATS=0 DESIGN=WBETL LAT=0 TS=0 SWDBG=0 TP=0 MP=0
+txbench: r=1 w=1 S=2^20 theta=1.20 tasks=8388608 fails=0 chain=1 work_ns=0 exp=0 threads=1
+Time = 2.000000
+txbench verify: PASS
+access_hash=0x00021407800000000
+committed:16777248, aborted:2000 
+Executing: ./txbench/txbench -r16 -w16 -s10 -z0 -T524288 -t 32
+CONFIG: SWITCH_STM=0 POLICY=- CMAX=- CI=0 CM=SUICIDE POLKA=0 SHRINK=0 ATS=0 DESIGN=WBETL LAT=0 TS=0 SWDBG=0 TP=0 MP=0
+txbench: r=16 w=16 S=2^10 theta=0.00 tasks=524288 fails=0 chain=1 work_ns=0 exp=0 threads=1
+Time = 1.500000
+txbench verify: PASS
+access_hash=0x00200a00000000000
+committed:1048608, aborted:32000 
+Executing: ./txbench/txbench -r16 -w16 -s20 -z120 -T524288 -t 32
+CONFIG: SWITCH_STM=0 POLICY=- CMAX=- CI=0 CM=SUICIDE POLKA=0 SHRINK=0 ATS=0 DESIGN=WBETL LAT=0 TS=0 SWDBG=0 TP=0 MP=0
+txbench: r=16 w=16 S=2^20 theta=1.20 tasks=524288 fails=0 chain=1 work_ns=0 exp=0 threads=1
+Time = 1.200000
+txbench verify: PASS
+access_hash=0x00201407800000000
+committed:1048608, aborted:32000 
