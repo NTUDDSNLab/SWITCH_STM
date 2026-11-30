@@ -850,6 +850,37 @@ class PlotTest(unittest.TestCase):
         self.assertIn('Geomean', tex)
         self.assertIn('Failed runs', tex)
 
+    def test_e8_rejected_block_is_not_a_failed_run(self):
+        # Final review I1: the fixture's rejected/switch_lafb_CI_32.stm (a POLICY=2 block, a
+        # build/provenance event) must not count as a runtime failure of switch_lafb_CI, but the
+        # table must still report it.
+        out = os.path.join(self.tmp, 'e8_rej')
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.pl.main([self.csv, '--fig', 'e8_main_table', '--out', out])
+        rows = read_csv(os.path.join(out, 'e8_main_table.csv'))
+        intr = next(r for r in rows if r['bench'] == 'intruder' and r['config'] == 'switch_lafb_CI')
+        self.assertEqual((intr['n_failed'], intr['n_rejected']), ('0', '1'))
+        geo = next(r for r in rows if r['bench'] == 'GEOMEAN' and r['config'] == 'switch_lafb_CI')
+        self.assertEqual((geo['n_failed'], geo['n_rejected']), ('0', '1'))
+        polka = next(r for r in rows if r['bench'] == 'yada' and r['config'] == 'polka')
+        self.assertEqual((polka['n_failed'], polka['n_rejected']), ('1', '0'))   # a real timeout
+        with open(os.path.join(out, 'e8_main_table.tex')) as f:
+            tex = f.read()
+        failed = next(l for l in tex.splitlines() if l.strip().startswith('Failed runs'))
+        self.assertTrue(failed.rstrip().rstrip('\\').rstrip().endswith('0/' + geo['n_ok']), failed)
+        rejected = next(l for l in tex.splitlines() if l.strip().startswith('Rejected (CONFIG mismatch)'))
+        self.assertTrue(rejected.rstrip().rstrip('\\').rstrip().endswith('& 1'), rejected)
+        intr_line = next(l for l in tex.splitlines() if l.strip().startswith('intruder &'))
+        self.assertNotIn('dagger', intr_line)
+
+    def test_failed_counts_leave_out_config_mismatch(self):
+        import pandas as pd
+        runs = pd.DataFrame({'tag': ['a', 'a', 'a', 'b'], 'bench': ['x'] * 4,
+                             'ok': [False, False, True, False],
+                             'fail_reason': ['crash', 'config_mismatch', float('nan'), 'config_mismatch']})
+        self.assertEqual(self.pl.failed_counts(runs), {('a', 'x'): 1})
+        self.assertEqual(self.pl.rejected_counts(runs), {('a', 'x'): 1, ('b', 'x'): 1})
+
     def test_mixed_thread_counts_need_a_choice(self):
         import pandas as pd
         mixed = os.path.join(self.tmp, 'mixed')

@@ -13,7 +13,9 @@ Every figure uses one experiment's runs only, so instrumented and uninstrumented
 meet: E8 (uninstrumented) is the main table; E1 carries the PSCR counters
 (SWITCH_STM_METRIC_PROFILE, about +3%); E7's runs all carry the throughput sampler. Means
 and medians use complete runs (runs.csv ok=True) and every figure reports the failed runs it
-left out. Exit status: 0 written; 2 a CSV the figure needs is missing or has no rows for it.
+left out. A block rejected on a CONFIG mismatch (fail_reason=config_mismatch) is not a failed run
+of its label: e8_main_table lists those blocks in their own row (n_rejected in the CSV). Exit
+status: 0 written; 2 a CSV the figure needs is missing or has no rows for it.
 """
 import argparse
 import math
@@ -151,8 +153,20 @@ def ok_only(runs):
     return runs[runs['ok']]
 
 
+def rejected_mask(runs):
+    """Blocks rev_run.py rejected on a CONFIG mismatch (rejected/ files, or a log block whose
+    CONFIG: disagrees with its label). They record a build/provenance event, not a run of the
+    configuration they are named after (final review I1)."""
+    return runs['fail_reason'] == 'config_mismatch'
+
+
 def failed_counts(runs, keys=('tag', 'bench')):
-    return runs[~runs['ok']].groupby(list(keys)).size().to_dict()
+    """Runtime failures per key: ok=False, CONFIG mismatches left out (rejected_counts)."""
+    return runs[~runs['ok'] & ~rejected_mask(runs)].groupby(list(keys)).size().to_dict()
+
+
+def rejected_counts(runs, keys=('tag', 'bench')):
+    return runs[rejected_mask(runs)].groupby(list(keys)).size().to_dict()
 
 
 def save(fig, out, name):
@@ -191,6 +205,7 @@ def e8_main_table(D, out):
     benches = order_benches(runs['bench'].unique())
     stats = good.groupby(['bench', 'tag'])['time_s'].agg(['mean', 'std', 'count'])
     fails = failed_counts(runs)
+    rejected = rejected_counts(runs)
     threads = sorted(runs['threads'].unique())
     rows = []
     for b in benches:
@@ -200,10 +215,12 @@ def e8_main_table(D, out):
             rows.append({'bench': b, 'config': c, 'default': default, 'mean_s': m,
                          'std_s': stats['std'].get((b, c), float('nan')),
                          'n_ok': int(stats['count'].get((b, c), 0)), 'n_failed': int(fails.get((c, b), 0)),
+                         'n_rejected': int(rejected.get((c, b), 0)),
                          'speedup': m / dmean if c != default else float('nan')})
     df = pd.DataFrame(rows)
     geo = [{'bench': 'GEOMEAN', 'config': c, 'default': default, 'mean_s': float('nan'), 'std_s': float('nan'),
             'n_ok': int(df[df.config == c]['n_ok'].sum()), 'n_failed': int(df[df.config == c]['n_failed'].sum()),
+            'n_rejected': int(df[df.config == c]['n_rejected'].sum()),
             'speedup': gmean(df[df.config == c]['speedup']) if c != default else float('nan')} for c in cols]
     df = pd.concat([df, pd.DataFrame(geo)], ignore_index=True)
     os.makedirs(out, exist_ok=True)
@@ -246,11 +263,19 @@ def e8_main_table(D, out):
                   f'{g.loc[c, "speedup"]:.2f}x' if c != default else '-' for c in cols) + r' \\',
               r'            Failed runs & ' + ' & '.join(
                   f'{int(g.loc[c, "n_failed"])}/{int(g.loc[c, "n_failed"] + g.loc[c, "n_ok"])}' for c in cols)
-              + r' \\', r'            \hline', r'        \end{tabular}', r'    \begin{tablenotes}',
+              + r' \\']
+    n_rej = int(g['n_rejected'].sum())
+    if n_rej:
+        # I1: shown, but not as failures of the configuration the block is named after
+        lines.append(r'            Rejected (CONFIG mismatch) & '
+                     + ' & '.join(str(int(g.loc[c, 'n_rejected'])) for c in cols) + r' \\')
+    lines += [r'            \hline', r'        \end{tabular}', r'    \begin{tablenotes}',
               r'    \item[] Note: mean execution time (s) over complete runs and speedup (x) of '
               + tex(default) + r' over each configuration (time of the configuration / time of '
               + tex(default) + r'). Bold: fastest, underlined: second fastest. $^{\dagger k}$: $k$ failed '
-              r'runs left out of the mean. Uninstrumented builds (E8).',
+              r'runs left out of the mean. Uninstrumented builds (E8).'
+              + (r' Rejected: blocks whose CONFIG line did not match the configuration (a build '
+                 r'or provenance event, not a run of that configuration); not counted as failed runs.' if n_rej else ''),
               r'    \end{tablenotes}', r'    \end{threeparttable}', r'    }', r'\end{table}']
     tex_path = os.path.join(out, 'e8_main_table.tex')
     with open(tex_path, 'w') as f:
@@ -731,9 +756,10 @@ def e7_mcats(D, out):
         g = rb[rb['ok']].groupby('threads')['time_s'].agg(['mean', 'std'])
         ax.errorbar(g.index, g['mean'], yerr=g['std'].fillna(0), color=color('mcats'), marker='o',
                     capsize=1.5, elinewidth=0.6)
-        fails = rb[~rb['ok']].groupby('threads').size()
+        counted = rb[~rejected_mask(rb)]           # I1: CONFIG-mismatch blocks are not runs
+        fails = counted[~counted['ok']].groupby('threads').size()
         for thr, n in fails.items():
-            tot = int((rb['threads'] == thr).sum())
+            tot = int((counted['threads'] == thr).sum())
             yv = g['mean'].get(thr, np.nan)
             ax.annotate(f'{n}/{tot} failed', (thr, yv if not np.isnan(yv) else ax.get_ylim()[1]),
                         textcoords='offset points', xytext=(0, 6), ha='center', fontsize=5.5, color=INK)
