@@ -213,8 +213,13 @@ def main(argv=None):
                                       'limit': LIMIT, 'yada_fix': rev_run.yada_fix_state()})
         builder = rev_run.Builder()
         head = rev_run.git_head()
+        done = {(r['variant'], r['bench'], r['rep']) for r in load_records(runs_path) if r.get('ok')}
+        pending = {v[0] for v in vlist for b in args.bench for rep in range(args.runs)
+                   if (v[0], b, rep) not in done}
         try:
             for vname, label, extra, _ in vlist:
+                if vname not in pending:
+                    continue                 # every run of this variant is complete: no rebuild
                 bindir = os.path.join(out, 'bin', vname)
                 marker = os.path.join(bindir, 'built.json')
                 runs = runs_of(label, extra, args.bench, args.threads)
@@ -231,7 +236,6 @@ def main(argv=None):
                 with open(marker, 'w') as f:
                     json.dump({'git_hash': head, 'variant': vname, 'date': time.ctime()}, f)
             builder.restore()
-            done = {(r['variant'], r['bench'], r['rep']) for r in load_records(runs_path) if r.get('ok')}
             total = args.runs * len(args.bench) * len(vlist)
             k = 0
             for rep in range(args.runs):

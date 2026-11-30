@@ -881,6 +881,7 @@ def do_experiment(exp, args, argv):
         meta_extra['pin_rule'] = ('taskset -c pin_cpu for the pinned runs: first CPU of the '
                                   'max-MAXMHZ group of lscpu -e (scripts/revision/cpusel.py, as '
                                   'microbench/run_all.sh)')
+        meta_extra['pin_override'] = os.environ.get('REV_PIN_CPU') or None
     builder = Builder()
     try:
         return run_phase(exp, runs, out_dir, required, args.resume, builder,

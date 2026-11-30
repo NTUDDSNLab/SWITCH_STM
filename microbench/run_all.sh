@@ -3,7 +3,8 @@
 #   run_all.sh [--cpu N] [--cpu2 N] [--out-dir DIR]
 # Default CPU: the first CPU of the max-MAXMHZ group of `lscpu -e`. Default cpu2 (the partner
 # thread of m1 condvar_pingpong): the first CPU of the same group on a different physical core
-# (never the SMT sibling). MB_QUICK=1 -> 5 repetitions instead of 30.
+# (never the SMT sibling). REV_PIN_CPU / REV_PIN_CPU2 override both (scripts/revision/cpusel.py;
+# rev_run.py's E6m4 pin honours them too). MB_QUICK=1 -> 5 repetitions instead of 30.
 # Default out dir: results/revision/E5/<hostname>.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -49,6 +50,7 @@ path = write_meta(out, sys.argv[:1] + ['--cpu', cpu, '--cpu2', cpu2])
 mhz = [float(m.group(1)) for m in re.finditer(r'# tsc_mhz=([\d.]+)', open(err).read())]
 meta = json.load(open(path))
 meta.update({'experiment': 'E5-microbench', 'cpu': int(cpu), 'cpu2': int(cpu2),
+             'pin_override': os.environ.get('REV_PIN_CPU') or None,
              'quick': bool(os.environ.get('MB_QUICK')),
              'tsc_mhz': statistics.median(mhz) if mhz else None,
              'tsc_mhz_min': min(mhz) if mhz else None, 'tsc_mhz_max': max(mhz) if mhz else None,
