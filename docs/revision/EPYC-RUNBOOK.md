@@ -52,7 +52,7 @@ all three names:
     mkdir -p ~/parco/toolchain
     for n in cc gcc; do ln -sf "$(command -v gcc-12)" ~/parco/toolchain/$n; done
     ln -sf "$(command -v g++-12)" ~/parco/toolchain/g++
-    export PATH=~/parco/toolchain:$PATH          # in every shell that runs a phase, tmux included
+    export PATH=~/parco/toolchain:$PATH          # in every shell that runs a phase or starts screen
     cc --version; gcc --version; g++ --version   # all three must print 12.x
 
 Do not set `CC`: it reaches libstm and the microbenchmarks but not STAMP, so it gives a build
@@ -192,8 +192,16 @@ If EPYC time is short, cut repetitions per phase, never per configuration. For e
 
 ## 5. Run
 
-    nohup scripts/revision/run_epyc.sh > epyc.log 2>&1 &
+    screen -dmS parco bash -c 'scripts/revision/run_epyc.sh > epyc.log 2>&1'
+    screen -ls                             # "parco" is listed while the campaign runs
     tail -f epyc.log                       # phase start/end lines with timestamps
+
+The campaign runs in a detached `screen` session, so it survives a closed SSH connection. The
+session inherits the environment of the shell that starts it, so set `PATH` for the toolchain
+first (step 1). `screen -r parco` attaches to it (it shows nothing, the output is in
+`epyc.log`; detach with Ctrl-A D, and Ctrl-C there interrupts the campaign). The session ends
+when the script exits, so afterwards `screen -ls` no longer lists it; the last lines of
+`epyc.log` say how each phase ended.
 
 The phase order is E8 E1 E7 E3 E4 E2 E5 E6abl E6m4 E6m6. E8, the main table with
 `experiments.NEW_DEFAULT`, runs first. To follow progress inside a phase:
@@ -247,9 +255,9 @@ cost of the switch path from the cost of switching to a *different* coroutine
 
 ## 6. After an interruption, or to fill the failed runs
 
-    nohup scripts/revision/run_epyc.sh --resume > epyc_resume.log 2>&1 &
+    screen -dmS parco bash -c 'scripts/revision/run_epyc.sh --resume > epyc_resume.log 2>&1'
     # only some phases:
-    nohup scripts/revision/run_epyc.sh --resume --only E3,E4 > epyc_resume.log 2>&1 &
+    screen -dmS parco bash -c 'scripts/revision/run_epyc.sh --resume --only E3,E4 > epyc_resume.log 2>&1'
 
 `--resume` runs only the shortfall of complete runs, and keeps the runs that are already
 complete. It refuses a directory last written at another SwitchSTM commit, for example after
