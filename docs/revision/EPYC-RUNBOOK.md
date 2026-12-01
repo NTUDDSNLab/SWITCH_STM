@@ -82,16 +82,24 @@ diff in the phase directory as `config_diff_before_restore.patch` and then resto
 ## 3. Calibrate the long inputs (before E7)
 
 E7 compares MCATS, suicide and laf_CI on long inputs. The rule (spec §6 E7, rulings R14/R15) is
-that **suicide at 128 threads must run at least 60 s** on a long input. vacation_high is the
-exception: MCATS is 6.8× slower than suicide there (EPYC, 2026-12-01) and the ratio grows with
-the input, so an input that gives suicide 60 s puts MCATS past the 600 s timeout. Size it by
-MCATS's own time, 150–300 s, which is the time MCATS has to calibrate, and say so in the paper.
+that **suicide at 128 threads must run at least 60 s** on a long input. Check it on EPYC
+**before starting `run_epyc.sh`**. E7 is its third phase, and a commit made after the campaign
+has started forces `--resume-across-commits`.
 
-The first EPYC calibration (2026-12-01) gave suicide 216 s, 6.6 s and 16 s for intruder,
-vacation_high and genome. The values now in `scripts/revision/inputs.py` follow from it and
-from i9 measurements, and are not yet measured on EPYC (its docstring has the numbers). So
-check them on EPYC **before starting `run_epyc.sh`**. E7 is its third phase, and a commit made
-after the campaign has started forces `--resume-across-commits`.
+**Done on 2026-12-01** for the values now in `scripts/revision/inputs.py` (its docstring has
+every number), one run each at 128 threads:
+
+| long input | suicide | MCATS | laf_CI |
+|---|---|---|---|
+| intruder `-n1048576` | about 110 s (half of a measured 216–224 s) | about 100 s | about 47 s |
+| vacation_high `-t33554432` | 63.8 s | 201.3 s | 35.7 s |
+| genome `-g131072 -n268435456` | 44.0 s | 185.7 s | 45.8 s |
+
+genome is below 60 s on purpose. MCATS is 4.2× slower than suicide there and the ratio grows
+with the input (2.7× at the first value), so an input that gives suicide 60 s puts MCATS near
+or past 300 s of the 600 s timeout. It is sized by MCATS's own time, which is the time MCATS
+has to calibrate, and the paper must say so. The rest of this section is the procedure, for a
+later recalibration.
 
     python3 scripts/revision/rev_run.py E7 --profile epyc --runs 1 \
         --bench "intruder_long vacation_high_long genome_long" --out-root results/revision/_calib
