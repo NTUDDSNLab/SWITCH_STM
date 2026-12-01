@@ -213,7 +213,7 @@ All at 32 threads unless stated; each is a script check that prints PASS/FAIL.
 - 10 ms sampling interval; steady state = middle 50% of the active span.
 - Histogram precision ≤3%; consistency tolerance ±25% for M4.
 - Local validation uses 3 runs. EPYC run counts:
-  - 20 runs for E1, E6 ablation and E7, which yield execution-time tables, matching the paper;
+  - 20 runs for E1, E6 ablation and E7, which yield execution-time tables, matching the paper (E7 was cut to 10 on 2026-12-01, the author's decision, to limit the EC2 cost);
   - 5 runs for E2–E4 and the M6 sweep, which yield distributions, counters and time series, whose shape is stable across runs.
   - `run_epyc.sh` prints the resulting wall-time estimate, measured from the local runs and scaled, so the author can cut runs if EPYC time is limited.
 

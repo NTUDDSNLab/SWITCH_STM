@@ -123,7 +123,7 @@
    "extra": [
     "STM_THROUGHPUT_SAMPLE"
    ],
-   "cmd": "/opt/stmMCATS/stamp/intruder/intruder -a10 -l128 -n2097152 -s1 -t32",
+   "cmd": "/opt/stmMCATS/stamp/intruder/intruder -a10 -l128 -n1048576 -s1 -t32",
    "log": "mcats_32.stm",
    "required": 1,
    "complete": 1,
@@ -141,7 +141,7 @@
    "extra": [
     "STM_THROUGHPUT_SAMPLE"
    ],
-   "cmd": "./intruder/intruder -a10 -l128 -n2097152 -s1 -t 32",
+   "cmd": "./intruder/intruder -a10 -l128 -n1048576 -s1 -t 32",
    "log": "suicide_32.stm",
    "required": 1,
    "complete": 1,
@@ -159,7 +159,7 @@
    "extra": [
     "STM_THROUGHPUT_SAMPLE"
    ],
-   "cmd": "./intruder/intruder -a10 -l128 -n2097152 -s1 -t 32",
+   "cmd": "./intruder/intruder -a10 -l128 -n1048576 -s1 -t 32",
    "log": "switch_laf_CI_32.stm",
    "required": 1,
    "complete": 1,

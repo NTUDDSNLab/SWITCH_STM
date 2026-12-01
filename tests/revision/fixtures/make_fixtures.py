@@ -5,7 +5,8 @@ Small hand-written logs in the formats the real runs print (copied from results/
 T5, T6, T13 and E2 logs): CONFIG, app output, TS / LAT / SWDBG / PSCR records, MCATS lines with
 their literal '\\t' / '\\n', RUN_FAILED markers, runs.jsonl and meta.json as rev_run.py writes
 them. Deterministic; test_parse_revision.FixtureTreeTest checks that the committed tree equals
-this script's output. It deliberately does not import the parser under test.
+this script's output. It deliberately does not import the parser under test. The intruder
+long input comes from scripts/revision/inputs.py, so rerun this script after changing it.
 
 Deliberate defects (each one must show up in runs.csv / checks.csv):
 - E1   switch_lafpc_CI intruder run 2 crashes (RUN_FAILED: exit=-11, no PSCR)
@@ -22,6 +23,9 @@ import shutil
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.join(HERE, '..', '..', '..', 'scripts', 'revision'))
+from inputs import LONG_INPUTS  # noqa: E402  (the long inputs are recalibrated on EPYC)
 HOST = 'fixhost'
 GIT = 'f1x7ure0000000000000000000000000000000000'
 MCATS = '/opt/stmMCATS/stamp'
@@ -31,12 +35,12 @@ CMD = {
     'genome': './genome/genome -g16384 -s64 -n16777216 -t',
     'yada': './yada/yada -a15 -i yada/inputs/ttimeu1000000.2 -t',
     'kmeans_high': './kmeans/kmeans -m15 -n15 -t0.00001 -i kmeans/inputs/random-n65536-d32-c16.txt -p',
-    'intruder_long': './intruder/intruder -a10 -l128 -n2097152 -s1 -t',
+    'intruder_long': './intruder/intruder ' + LONG_INPUTS['intruder'],
 }
 MCATS_CMD = {
     'intruder': f'{MCATS}/intruder/intruder -a10 -l128 -n262144 -s1 -t',
     'yada': f'{MCATS}/yada/yada -a15 -i {MCATS}/yada/inputs/ttimeu1000000.2 -t',
-    'intruder_long': f'{MCATS}/intruder/intruder -a10 -l128 -n2097152 -s1 -t',
+    'intruder_long': f'{MCATS}/intruder/intruder ' + LONG_INPUTS['intruder'],
 }
 POLICY = {'rnd': 0, 'seq': 1, 'laf': 2, 'maf': 3, 'rndpc': 4, 'lafpc': 5, 'lafb': 6}
 

@@ -1,4 +1,4 @@
-Executing: ./intruder/intruder -a10 -l128 -n2097152 -s1 -t 32
+Executing: ./intruder/intruder -a10 -l128 -n1048576 -s1 -t 32
 CONFIG: SWITCH_STM=0 POLICY=- CMAX=- CI=0 CM=SUICIDE POLKA=0 SHRINK=0 ATS=0 DESIGN=WBETL LAT=0 TS=1 SWDBG=0 TP=0 MP=0
 Percent attack  = 10
 Max data length = 128

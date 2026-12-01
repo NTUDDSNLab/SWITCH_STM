@@ -48,7 +48,7 @@ Executing: /opt/stmMCATS/stamp/yada/yada -a15 -i /opt/stmMCATS/stamp/yada/inputs
 CONFIG: MCATS=1 TS=1 TX_PER_CYCLE=1000 INIT_ADMITTED=8
 Segmentation fault (core dumped)
 RUN_FAILED: exit=-11 cmd=/opt/stmMCATS/stamp/yada/yada -a15 -i /opt/stmMCATS/stamp/yada/inputs/ttimeu1000000.2 -t32
-Executing: /opt/stmMCATS/stamp/intruder/intruder -a10 -l128 -n2097152 -s1 -t32
+Executing: /opt/stmMCATS/stamp/intruder/intruder -a10 -l128 -n1048576 -s1 -t32
 CONFIG: MCATS=1 TS=1 TX_PER_CYCLE=1000 INIT_ADMITTED=8
 Threads: 32	Elapsed time: 68.400000\tCommits: 187099835\tAborts: 1263218667\nTS_BEGIN interval_us=10000
 TS 40 0 0 8 0

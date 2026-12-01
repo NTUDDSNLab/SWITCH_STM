@@ -106,7 +106,7 @@ class RegistryTest(unittest.TestCase):
 
     def test_runs_and_threads_per_profile(self):
         self.assertEqual(ex.RUNS, {'E8': 20, 'E1': 20, 'E2': 5, 'E3': 5, 'E4': 5, 'E6abl': 20,
-                                   'E6m4': 5, 'E6m6': 5, 'E7': 20})
+                                   'E6m4': 5, 'E6m6': 5, 'E7': 10})
         for exp in ex.RUNS:
             self.assertEqual(ex.runs_required(exp, 'epyc'), ex.RUNS[exp])
             self.assertEqual(ex.runs_required(exp, 'local'), 3)

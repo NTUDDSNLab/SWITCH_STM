@@ -766,13 +766,13 @@ class BenchIdentityTest(unittest.TestCase):
             '/x/stmMCATS/stamp/kmeans/kmeans -m15 -n15 -t0.00001 -i /x/stmMCATS/stamp/kmeans/inputs/'
             'random-n65536-d32-c16.txt -p32', 32), 'kmeans_high')
         self.assertEqual(pr.identify_bench(MCATS_YADA, 32), 'yada')
-        self.assertEqual(pr.identify_bench('./genome/genome -g65536 -s64 -n134217728 -t 128', 128), 'genome_long')
+        from scripts.revision.inputs import LONG_INPUTS     # recalibrated on EPYC: never spell them out
+        self.assertEqual(pr.identify_bench(f"./genome/genome {LONG_INPUTS['genome']} 128", 128), 'genome_long')
         self.assertEqual(pr.identify_bench('./intruder/intruder -a10 -l128 -n262144 -s1 -t 32', 16), None)
         from scripts.revision import experiments as ex
         for exp in ('E6m4', 'E6m6'):
             for r in ex.build(exp, 'epyc'):
                 self.assertEqual(pr.identify_bench(r.full_cmd, r.threads), r.bench)
-        from scripts.revision.inputs import LONG_INPUTS
         for b in LONG_INPUTS:                          # E7's SwitchSTM long-input runs
             r = ex._long('suicide', b, 128, [])
             self.assertEqual(pr.identify_bench(r.full_cmd, r.threads), r.bench)

@@ -52,7 +52,7 @@ from scripts.revision.inputs import LONG_INPUTS  # noqa: E402
 NEW_DEFAULT: str = 'switch_lafpc_CI'
 
 DEFAULT_CMAX = 5
-RUNS = {'E8': 20, 'E1': 20, 'E2': 5, 'E3': 5, 'E4': 5, 'E6abl': 20, 'E6m4': 5, 'E6m6': 5, 'E7': 20}
+RUNS = {'E8': 20, 'E1': 20, 'E2': 5, 'E3': 5, 'E4': 5, 'E6abl': 20, 'E6m4': 5, 'E6m6': 5, 'E7': 10}
 LOCAL_RUNS = 3
 THREADS = {'epyc': 128, 'local': 32}
 EXPERIMENTS = ['E1', 'E2', 'E3', 'E4', 'E5', 'E6abl', 'E6m4', 'E6m6', 'E7', 'E8']

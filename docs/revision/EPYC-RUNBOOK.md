@@ -82,10 +82,16 @@ diff in the phase directory as `config_diff_before_restore.patch` and then resto
 ## 3. Calibrate the long inputs (before E7)
 
 E7 compares MCATS, suicide and laf_CI on long inputs. The rule (spec §6 E7, rulings R14/R15) is
-that **suicide at 128 threads must run at least 60 s** on every long input. The values in
-`scripts/revision/inputs.py` were measured on the i9 at 32 threads, so check them on EPYC
-**before starting `run_epyc.sh`**. E7 is its third phase, and a commit made after the campaign
-has started forces `--resume-across-commits`.
+that **suicide at 128 threads must run at least 60 s** on a long input. vacation_high is the
+exception: MCATS is 6.8× slower than suicide there (EPYC, 2026-12-01) and the ratio grows with
+the input, so an input that gives suicide 60 s puts MCATS past the 600 s timeout. Size it by
+MCATS's own time, 150–300 s, which is the time MCATS has to calibrate, and say so in the paper.
+
+The first EPYC calibration (2026-12-01) gave suicide 216 s, 6.6 s and 16 s for intruder,
+vacation_high and genome. The values now in `scripts/revision/inputs.py` follow from it and
+from i9 measurements, and are not yet measured on EPYC (its docstring has the numbers). So
+check them on EPYC **before starting `run_epyc.sh`**. E7 is its third phase, and a commit made
+after the campaign has started forces `--resume-across-commits`.
 
     python3 scripts/revision/rev_run.py E7 --profile epyc --runs 1 \
         --bench "intruder_long vacation_high_long genome_long" --out-root results/revision/_calib
@@ -101,24 +107,33 @@ This step makes 9 runs: MCATS, suicide and laf_CI, once per long input. Expect u
 If a suicide time is below 60 s, scale that benchmark's input in
 `scripts/revision/inputs.py` (`LONG_INPUTS`) by about `60 / t`, with margin:
 
-- intruder: `-n` (number of flows);
-- vacation_high: `-t` (number of transactions);
-- genome: `-n` (segments), and `-g` (gene length) once `-n` stops helping. Genome's time stops
-  growing once n >> g (see the inputs.py docstring).
+- intruder: `-n` (number of flows); the time is about linear in it;
+- vacation_high: `-t` (number of transactions); the time grows faster than `-t` (about 3× per
+  doubling, then more), and MCATS's faster still;
+- genome: `-g` (gene length). One doubling gives 4–8×, so change it in small steps. `-n`
+  (segments) hardly matters once n >> g, and it costs memory (22 GB at `-n268435456`).
 
 Keep MCATS in mind as well. Its time is also in `_calib`. Every run has a 600 s timeout, and
 MCATS's long-input times vary widely between runs. Locally, at 32 threads, MCATS genome_long took
 133 s in one run and **timed out at 600 s** in the next, in an abort storm. vacation_high_long
 took 77–107 s. So keep each MCATS long run under about 300 s in the calibration, and expect
-some MCATS long-input timeouts. The runner records them, and `--resume` retries the shortfall. Then commit, and repeat into a fresh `--out-root` until every suicide time
-is at least 60 s:
+some MCATS long-input timeouts. The runner records them, and `--resume` retries the shortfall.
+Then commit, and repeat into a fresh `--out-root` until the times fit. The test fixtures hold
+the intruder long input, so regenerate them after changing it:
 
+    python3 tests/revision/fixtures/make_fixtures.py     # only after changing intruder
+    python3 -m unittest discover tests/revision 2>&1 | tail -3
     git commit -am "Calibrate LONG_INPUTS on EPYC (suicide@128 >= 60 s)"
     python3 scripts/revision/rev_run.py E7 --profile epyc --runs 1 \
         --bench "intruder_long vacation_high_long genome_long" --out-root results/revision/_calib2
 
 Also update the docstring of `inputs.py` with the EPYC times. `_calib*` is not an experiment
-directory, so the parser and the estimate ignore it.
+directory, so the parser and the estimate ignore it. To see whether MCATS tuned and settled in
+a calibration run, parse that directory before changing `inputs.py` (the parser knows only the
+current long inputs):
+
+    python3 tables/parse_revision.py results/revision/_calib --exp E7 --host $(hostname) \
+        --out results/revision/_calib/_csv       # runs.csv: settle_s, tuning_cycles
 
 ## 4. Dry run and time estimate
 
@@ -133,14 +148,14 @@ magnitude.
 On EPYC, the dry run also prints `WARNING: a real run would refuse to start` only if something
 is really wrong. On the i9 it prints that warning because 128 threads exceeds 32 CPUs.
 
-The local dry run on 2026-11-30 (`results/revision/_validate/Skysail/run_epyc_dryrun.txt`)
-printed this, using local 32-thread wall times as stand-ins for 128 threads:
+The local dry run on 2026-12-01 printed this, using local 32-thread wall times as stand-ins for
+128 threads:
 
 | phase | runs × reps | executions | rebuilds | estimate |
 |---|---|---|---|---|
 | E8 | 50 × 20 | 1000 | 5 | 1.3 h |
 | E1 | 140 × 20 | 2800 | 14 | 3.3 h |
-| E7 | 69 × 20 | 1380 | 3 | 5.7 h |
+| E7 | 69 × 10 | 690 | 3 | 2.4 h (about 4 h, see below) |
 | E3 | 70 × 5 | 350 | 7 | 0.5 h |
 | E4 | 35 × 5 | 175 | 7 | 0.3 h |
 | E2 | 26 × 5 | 130 | 6 | 0.2 h |
@@ -148,13 +163,16 @@ printed this, using local 32-thread wall times as stand-ins for 128 threads:
 | E6abl | 40 × 20 | 800 | 4 | 1.0 h |
 | E6m4 | 15 × 5 | 75 | 3 | 0.1 h |
 | E6m6 | 225 × 5 | 1125 | 5 | ≥ 0.4 h (about 1 h) |
-| **total** | | | | **≥ 12.8 h, about 13–14 h** |
+| **total** | | | | **≥ 9.5 h, about 12 h** |
 
 - E6m6 is shown as a lower bound because the local run used the reduced grid. 135 of its 225
   EPYC points have no local data. Locally a txbench point took about 2.8 s per run, which puts
   the full phase near 1 h.
-- E7 dominates. Its MCATS runs at 1–16 threads take seconds to minutes each, and some of them
-  hit the 600 s timeout locally (bayes at 8 threads, genome_long).
+- E7 runs 10 repetitions, not the 20 of the other timing phases (author's decision of
+  2026-12-01, to limit the machine cost). Its estimate is low: from the EPYC calibration, the
+  nine long-input runs alone take about 13 minutes per repetition, so expect about 4 h.
+- E7's MCATS runs at 1–16 threads take seconds to minutes each, and some of them hit the 600 s
+  timeout locally (bayes at 8 threads, genome_long).
 - The 128-thread times on EPYC will differ. Use the per-phase start/end lines in `epyc.log` to
   re-estimate after E8 and E1.
 
