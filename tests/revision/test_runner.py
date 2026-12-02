@@ -400,6 +400,27 @@ class PhaseTest(unittest.TestCase):
         self.assertEqual(self.calls, ['suicide'])
         self.assertEqual(self.builds, [self.runs[0].config_key])
 
+    def test_rounds_give_up_on_a_run_that_keeps_timing_out(self):
+        # Three timeouts in a row skip the rest of a run's repetitions; in an interleaved phase
+        # those three are in three rounds. Without the skip a livelocking point of E9cmax would
+        # cost 10 x 600 s. Once every run of a configuration is skipped it is not built either.
+        self.crash_next_suicide = False
+
+        def executor(run):
+            if run.label == 'suicide':
+                return self.executor_ok(run)
+            self.calls.append(run.label)
+            return CFG_LAFPC + '\n', 'timeout', 600.0
+
+        rc = rev_run.run_phase('EX', self.runs, self.tmp, required=6, resume=False, rounds=6,
+                               builder=self.builder, executor=executor, log=quiet,
+                               max_consec_timeouts=3)
+        self.assertEqual(rc, rev_run.RC_FAILED_RUNS)
+        self.assertEqual(self.calls.count('suicide'), 6)
+        self.assertEqual(self.calls.count('switch_lafpc_CI'), 3)
+        self.assertEqual(self.builds.count(self.runs[1].config_key), 3)
+        self.assertEqual(self.builds.count(self.runs[0].config_key), 6)
+
     def test_round_slices(self):
         a, b = self.runs
         need = {a.ident: 5, b.ident: 2}

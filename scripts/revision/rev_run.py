@@ -677,6 +677,8 @@ def run_phase(exp, runs, out_dir, required, resume, builder, executor, profile='
     k = 0
     try:
         for bi, (j, key, group, lo, hi) in enumerate(slices, 1):
+            if all(need[r.ident] <= lo or r.ident in skipped for r in group):
+                continue                  # every run of it left was given up in an earlier round
             which = f'round {j + 1}/{n_rounds}, ' if n_rounds > 1 else ''
             log(f'[{exp}] {stamp()} {which}build {bi}/{len(slices)}: {ex.describe_config(key)}',
                 flush=True)
