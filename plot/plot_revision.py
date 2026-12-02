@@ -837,24 +837,35 @@ def e9_label(tag, reused):
     return f"{disp(tag) if '_cmax' in tag else tag + ' (cmax=5)'}, {E9_REUSE_EXP}"
 
 
-def e9_cmax(D, out):
-    runs = D.runs('E9cmax', one_thread_count=False)
-    good = ok_only(runs)
-    counts = sorted(int(t) for t in good['threads'].unique())
-    if len(counts) < 2:
-        raise NoData('e9_cmax needs runs at several thread counts; do not pass --threads')
-    host, top = str(runs['host'].iloc[0]), counts[-1]
-    reused, src = e9_reused(D.raw('runs'), host, top, D.reuse_host)
-    if D.suicide_logs:
-        baseline, denom = legacy_suicide(D.suicide_logs), 'suicide'
+def e9_note(host, denom, suicide_logs, src, top, markers, dropped, empty, failed):
+    """The text under the figure. src: the host of the reused runs ('' = none in the CSVs);
+    markers: how many reused points are drawn; dropped: points without a `denom` time; empty:
+    the benchmarks without any point; failed: the failed runs."""
+    text = (f'E9cmax on {host}: medians of complete runs; y = median {denom} time / median time at the '
+            'same benchmark and thread count. cmax=1 has no coroutine to switch to, cmax=2 has one.')
+    if suicide_logs:
+        text += (f' Suicide times: legacy logs in {suicide_logs} (another campaign: other commit and '
+                 'session), so the level is approximate; the order of the lines does not depend on it.')
+    if markers:
+        text += (f' Hollow markers: {E9_REUSE_EXP} runs' + (f' of host {src}' if src != host else '') +
+                 f' at {top} threads, not rerun.')
+    elif src:
+        text += f' The {E9_REUSE_EXP} runs at {top} threads have no {denom} time: no reference markers.'
     else:
-        baseline, denom = good[good['tag'] == E9_CONTROL], disp(E9_CONTROL)
-    sp = e9_speedups(good, reused, baseline)
-    if sp.empty:
-        raise NoData(f'e9_cmax: no point has a {denom} time at its benchmark and thread count')
-    dropped = good.groupby(['tag', 'bench', 'threads']).ngroups - int((~sp['reused']).sum())
+        text += f' No {E9_REUSE_EXP} runs at {top} threads in the CSVs: no reference markers.'
+    if dropped:
+        text += (f' {dropped} points without a {denom} time left out'
+                 + (f' (every point of {", ".join(empty)})' if empty else '') + '.')
+    if failed:
+        text += f' {failed} failed runs left out.'
+    return text
 
-    benches = order_benches(sp['bench'].unique())
+
+def e9_figure(sp, benches, counts, denom):
+    """One panel per benchmark of `benches`, x = the thread counts `counts`: a line per swept
+    configuration of `sp` (e9_speedups), with a gap where a thread count has no point, and a
+    hollow marker per reused configuration. A benchmark without any point keeps its panel, which
+    says so."""
     swept = [t for t in E9_SWEPT if t in set(sp['tag'])] + \
         sorted(set(sp[~sp['reused']]['tag']) - set(E9_SWEPT))
     col = dict(zip(swept, SLOTS))
@@ -867,10 +878,10 @@ def e9_cmax(D, out):
         rb = sp[sp['bench'] == b]
         ax.axhline(1.0, color=INK2, linewidth=0.8)
         for t in swept:
-            g = rb[(rb['tag'] == t) & ~rb['reused']].sort_values('threads')
+            g = rb[(rb['tag'] == t) & ~rb['reused']]
             if not g.empty:
-                handles[e9_label(t, False)], = ax.plot(g['threads'], g['speedup'], color=col[t],
-                                                       marker=mark[t])
+                y = g.set_index('threads')['speedup'].reindex(counts)
+                handles[e9_label(t, False)], = ax.plot(counts, y, color=col[t], marker=mark[t])
         for t in E9_REUSE_TAGS:
             g = rb[(rb['tag'] == t) & rb['reused']]
             if not g.empty:
@@ -878,7 +889,11 @@ def e9_cmax(D, out):
                                                       marker=MARKERS.get(t, 'D'), markersize=5.5,
                                                       markerfacecolor='white', markeredgecolor=color(t),
                                                       markeredgewidth=1.2, zorder=3)
+        if rb.empty:
+            ax.text(0.5, 0.5, f'no time of\n{denom}', transform=ax.transAxes, ha='center', va='center',
+                    color=INK2)
         ax.set_xscale('log', base=2)
+        ax.set_xlim(counts[0] / 1.4, counts[-1] * 1.4)
         ax.set_xticks(counts, [str(c) for c in counts])
         ax.minorticks_off()
         ax.set_title(b + ('\n(barrier: no switching)' if b in E9_BARRIER else ''))
@@ -890,22 +905,35 @@ def e9_cmax(D, out):
         ax.set_xlabel('threads')
     fig.legend(list(handles.values()), list(handles), loc='lower center', bbox_to_anchor=(0.5, 1.0),
                ncol=min(3, len(handles)))
-    nf = sum(failed_counts(runs).values())
-    text = (f'E9cmax on {host}: medians of complete runs; y = median {denom} time / median time at the '
-            'same benchmark and thread count. cmax=1 has no coroutine to switch to, cmax=2 has one.')
+    return fig
+
+
+def e9_cmax(D, out):
+    runs = D.runs('E9cmax', one_thread_count=False)
+    good = ok_only(runs)
+    counts = sorted(int(t) for t in good['threads'].unique())
+    if not counts:
+        raise NoData('e9_cmax: no complete E9cmax run')
+    if len(counts) < 2:
+        raise NoData(f'e9_cmax needs complete runs at several thread counts, has only {counts[0]}'
+                     + (': do not pass --threads' if D.threads is not None else ''))
+    host, top = str(runs['host'].iloc[0]), counts[-1]
+    reused, src = e9_reused(D.raw('runs'), host, top, D.reuse_host)
+    reused = reused[reused['bench'].isin(set(good['bench']))]      # the sweep's benchmarks only
     if D.suicide_logs:
-        text += (f' Suicide times: legacy logs in {D.suicide_logs} (another campaign: other commit and '
-                 'session), so the level is approximate; the order of the lines does not depend on it.')
-    if src:
-        text += (f' Hollow markers: {E9_REUSE_EXP} runs' + (f' of host {src}' if src != host else '') +
-                 f' at {top} threads, not rerun.')
+        baseline, denom = legacy_suicide(D.suicide_logs), 'suicide'
     else:
-        text += f' No {E9_REUSE_EXP} runs at {top} threads in the CSVs: no reference markers.'
-    if dropped:
-        text += f' {dropped} points without a {denom} time left out.'
-    if nf:
-        text += f' {nf} failed runs left out.'
-    note(fig, text)
+        baseline, denom = good[good['tag'] == E9_CONTROL], disp(E9_CONTROL)
+    sp = e9_speedups(good, reused, baseline)
+    if sp.empty:
+        raise NoData(f'e9_cmax: no point has a {denom} time at its benchmark and thread count')
+    key = ['tag', 'bench', 'threads']
+    dropped = good.groupby(key).ngroups + reused.groupby(key).ngroups - len(sp)
+    benches = order_benches(good['bench'].unique())
+    empty = [b for b in benches if b not in set(sp['bench'])]
+    fig = e9_figure(sp, benches, counts, denom)
+    note(fig, e9_note(host, denom, D.suicide_logs, src, top, int(sp['reused'].sum()), dropped, empty,
+                      sum(failed_counts(runs).values())))
     fig.tight_layout()
     paths = save(fig, out, 'e9_cmax')
     table = sp.assign(_b=sp['bench'].map({b: i for i, b in enumerate(benches)})) \
@@ -1039,10 +1067,24 @@ FUNCS = {'e8_main_table': e8_main_table, 'e1_policies': e1_policies, 'e3_cdf': e
          'e6_ablation': e6_ablation, 'e7_mcats': e7_mcats, 'e9_cmax': e9_cmax}
 
 
+# A figure of an experiment added after the first campaign (experiments.OPTIONAL): '--fig all'
+# skips it when runs.csv has no row of that experiment. Asked for by name, it is an error as ever.
+OPTIONAL_FIGURES = {'e9_cmax': 'E9cmax'}
+
+
+def has_rows(D, exp):
+    """Whether runs.csv has rows of `exp`, after --host and --threads."""
+    try:
+        return bool((D.get('runs')['exp'] == exp).any())
+    except NoData:
+        return True                        # no runs.csv: the figure says so
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('csv_dir')
-    ap.add_argument('--fig', nargs='+', required=True, help=' '.join(FIGURES) + ' or all')
+    ap.add_argument('--fig', nargs='+', required=True,
+                    help=' '.join(FIGURES) + f' or all ({" ".join(OPTIONAL_FIGURES)} only if it has runs)')
     ap.add_argument('--out', default=None, help='output directory (default <csv_dir>/figures)')
     ap.add_argument('--host', default=None, help='only this host\'s rows')
     ap.add_argument('--threads', type=int, default=None, help='only runs at this thread count')
@@ -1061,6 +1103,9 @@ def main(argv=None):
     D = Data(args.csv_dir, args.host, args.threads, args.reuse_host, args.suicide_logs)
     rc = 0
     for n in names:
+        if args.fig == ['all'] and n in OPTIONAL_FIGURES and not has_rows(D, OPTIONAL_FIGURES[n]):
+            print(f'{n}: skipped (runs.csv has no {OPTIONAL_FIGURES[n]} rows)')
+            continue
         try:
             paths = FUNCS[n](D, out)
         except NoData as e:

@@ -65,6 +65,9 @@ RUNS = {'E8': 20, 'E1': 20, 'E2': 5, 'E3': 5, 'E4': 5, 'E6abl': 20, 'E6m4': 5, '
 LOCAL_RUNS = 3
 THREADS = {'epyc': 128, 'local': 32}
 EXPERIMENTS = ['E1', 'E2', 'E3', 'E4', 'E5', 'E6abl', 'E6m4', 'E6m6', 'E7', 'E8', 'E9cmax']
+# Added after the first campaign: 'all' (parse_revision.py --exp, plot_revision.py --fig) takes one
+# of these only where it was run, so that the first campaign's results parse and plot as before.
+OPTIONAL = ['E9cmax']
 EPYC_PHASES = ['E8', 'E1', 'E7', 'E3', 'E4', 'E2', 'E5', 'E6abl', 'E6m4', 'E6m6', 'E9cmax']
 
 LAT = 'STM_LATENCY_PROFILE'

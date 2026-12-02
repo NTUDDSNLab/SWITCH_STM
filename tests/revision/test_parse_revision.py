@@ -918,6 +918,73 @@ def collections_counter(checks):
     return d
 
 
+class AllExperimentsTest(unittest.TestCase):
+    """'--exp all' and '--fig all' on results of the first campaign, which has no E9cmax: the
+    experiment added later must not turn a command that worked into a failure (final review)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix='t10_all_')
+        cls.first = os.path.join(cls.tmp, 'first')          # the tree without E9cmax
+        shutil.copytree(RESULTS, cls.first, ignore=shutil.ignore_patterns('E9cmax'))
+        cls.moved = os.path.join(cls.tmp, 'moved')          # E9cmax run on another host
+        shutil.copytree(RESULTS, cls.moved)
+        e9 = os.path.join(cls.moved, 'E9cmax')
+        os.rename(os.path.join(e9, os.listdir(e9)[0]), os.path.join(e9, 'newhost'))
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp)
+
+    def parse(self, tree, *args):
+        out = tempfile.mkdtemp(dir=self.tmp)
+        p = subprocess.run([sys.executable, PARSER, tree, *args, '--out', out], capture_output=True, text=True)
+        with open(os.path.join(out, 'checks.csv')) as f:
+            checks = [c for c in csv.DictReader(f) if 'E9cmax' in c['subject']]
+        with open(os.path.join(out, 'runs.csv')) as f:
+            hosts = {r['host'] for r in csv.DictReader(f) if r['exp'] == 'E9cmax'}
+        return p, checks, hosts, out
+
+    def test_all_leaves_out_e9cmax_where_it_has_no_directory(self):
+        p, checks, hosts, _ = self.parse(self.first, '--exp', 'all')
+        self.assertEqual((checks, hosts), ([], set()))
+        self.assertNotIn('E9cmax', p.stdout + p.stderr)
+        want = self.parse(RESULTS, '--exp', *[e for e in pr.EXPERIMENTS if e != 'E9cmax'])[0]
+        self.assertEqual(p.returncode, want.returncode)
+
+    def test_all_includes_e9cmax_where_it_was_run(self):
+        p, checks, hosts, _ = self.parse(RESULTS, '--exp', 'all')
+        self.assertEqual(len(hosts), 1)
+        self.assertTrue(checks)
+        self.assertFalse([c for c in checks if c['check'] == 'experiment'])
+
+    def test_all_with_a_host_that_did_not_run_e9cmax(self):
+        old = os.listdir(os.path.join(self.moved, 'E6abl'))[0]
+        p, checks, hosts, _ = self.parse(self.moved, '--exp', 'all', '--host', old)
+        self.assertEqual((checks, hosts), ([], set()))
+        p, checks, hosts, _ = self.parse(self.moved, '--exp', 'all')
+        self.assertEqual(hosts, {'newhost'})
+
+    def test_e9cmax_asked_for_by_name_and_missing_is_still_a_fail(self):
+        p, checks, hosts, _ = self.parse(self.first, '--exp', 'E9cmax', 'E6abl')
+        self.assertEqual([(c['check'], c['subject'], c['verdict']) for c in checks],
+                         [('experiment', 'E9cmax', 'FAIL')])
+
+    def test_fig_all_skips_e9_cmax_without_e9cmax_rows(self):
+        _, _, _, csv_dir = self.parse(self.first, '--exp', 'all')
+        out = os.path.join(csv_dir, 'fig')
+        p = subprocess.run([sys.executable, PLOTTER, csv_dir, '--fig', 'all', '--out', out],
+                           capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn('e9_cmax: skipped', p.stdout)
+        self.assertFalse(os.path.exists(os.path.join(out, 'e9_cmax.png')))
+        self.assertTrue(os.path.getsize(os.path.join(out, 'e6_ablation.png')) > 0)
+        p = subprocess.run([sys.executable, PLOTTER, csv_dir, '--fig', 'e9_cmax', '--out', out],
+                           capture_output=True, text=True)
+        self.assertEqual(p.returncode, 2)             # asked for by name: an error, as before
+        self.assertIn('no E9cmax rows', p.stderr)
+
+
 class PlotTest(unittest.TestCase):
     """Every figure from the fixture CSVs (Step 4)."""
 
@@ -960,6 +1027,10 @@ class PlotTest(unittest.TestCase):
         med = lambda df, tag, t: df[(df['tag'] == tag) & (df['bench'] == 'intruder')
                                     & (df['threads'] == t)]['time_s'].median()
         sp = self.pl.e9_speedups(sweep, reused, control).set_index(['tag', 'bench', 'threads'])
+        # the fixture's three repetitions are skewed, so a mean would give another number
+        g = sweep[(sweep['tag'] == 'switch_lafpc_CI_cmax2') & (sweep['bench'] == 'intruder')
+                  & (sweep['threads'] == 16)]['time_s']
+        self.assertGreater(abs(g.mean() - g.median()), 0.05)
         for t in (16, 32):
             want = med(sweep, 'switch_lafpc_CI_cmax1', t) / med(sweep, 'switch_lafpc_CI_cmax2', t)
             self.assertAlmostEqual(sp.loc[('switch_lafpc_CI_cmax2', 'intruder', t), 'speedup'], want)
@@ -988,6 +1059,140 @@ class PlotTest(unittest.TestCase):
             self.pl.e9_reused(both, 'newhost', 32)
         self.assertEqual(self.pl.e9_reused(both, 'newhost', 32, 'third')[1], 'third')
         self.assertEqual(self.pl.e9_reused(runs[runs['exp'] == 'E9cmax'], 'newhost', 32)[1], '')
+
+    def test_e9_reused_takes_only_complete_runs_at_the_top_thread_count(self):
+        runs, sweep, _ = self._e9()
+        host = sweep['host'].iloc[0]
+        want, _ = self.pl.e9_reused(runs, host, 32)
+        self.assertEqual(len(want), 2 * 2 * 2)          # 2 tags x 2 benchmarks x 2 repetitions
+        bad = runs[(runs['exp'] == 'E6abl') & (runs['tag'] == 'switch_laf_CI_cmax1')].head(2).copy()
+        bad['time_s'] = 0.001
+        failed, other = bad.iloc[[0]].copy(), bad.iloc[[1]].copy()
+        failed['ok'] = False                             # a failed run
+        other['threads'] = 16                            # a run at another thread count
+        got, _ = self.pl.e9_reused(self.pl.pd.concat([runs, failed, other]), host, 32)
+        self.assertEqual(sorted(got['time_s']), sorted(want['time_s']))
+
+    def test_e9_note_says_what_the_figure_shows(self):
+        base = dict(host='new', denom='suicide', suicide_logs='old/logs', src='old', top=128,
+                    markers=20, dropped=0, empty=[], failed=0)
+        note = lambda **kw: self.pl.e9_note(**{**base, **kw})
+        self.assertIn('old/logs', note())
+        self.assertIn('Hollow markers: E6abl runs of host old at 128 threads', note())
+        self.assertIn('Hollow markers: E6abl runs at 128 threads', note(src='new'))
+        for text in (note(src='', markers=0), note(markers=0)):       # none in the CSVs / none drawn
+            self.assertNotIn('Hollow markers', text)
+            self.assertIn('no reference markers', text)
+        self.assertNotIn('left out', note())
+        self.assertIn('3 points without a suicide time left out', note(dropped=3))
+        self.assertIn('yada', note(empty=['yada'], dropped=21))
+        self.assertIn('2 failed runs left out', note(failed=2))
+        self.assertNotIn('legacy', note(suicide_logs=None, denom='switch_lafpc_CI (cmax=1)'))
+
+    def test_e9_figure_marks_the_reused_runs_and_keeps_a_panel_without_points(self):
+        runs, sweep, control = self._e9()
+        reused, _ = self.pl.e9_reused(runs, sweep['host'].iloc[0], 32)
+        sp = self.pl.e9_speedups(sweep, reused, control)
+        gone = (sp['tag'] == 'switch_rndpc_CI_cmax2') & (sp['bench'] == 'intruder') & (sp['threads'] == 16)
+        sp = sp[(sp['bench'] != 'genome') & ~gone]
+        fig = self.pl.e9_figure(sp, ['genome', 'intruder'], [16, 32], 'the control')
+        try:
+            genome, intruder = [ax for ax in fig.axes if ax.get_visible()]
+            self.assertEqual([ax.get_title().split('\n')[0] for ax in (genome, intruder)],
+                             ['genome', 'intruder'])
+            marked = [l for l in intruder.lines if l.get_marker() not in ('None', '', None)]
+            hollow = [l for l in marked if l.get_markerfacecolor() == 'white']
+            self.assertEqual(len(hollow), len(self.pl.E9_REUSE_TAGS))
+            self.assertTrue(all(list(l.get_xdata()) == [32] for l in hollow))
+            swept = [l for l in marked if l not in hollow]
+            self.assertEqual(len(swept), 3)
+            # a missing thread count is a gap in the line, not a straight line across it
+            self.assertEqual(sum(math.isnan(y) for l in swept for y in l.get_ydata()), 1)
+            self.assertFalse([l for l in genome.lines if l.get_marker() not in ('None', '', None)])
+            self.assertTrue(any('the control' in t.get_text() for t in genome.texts))
+        finally:
+            self.pl.plt.close(fig)
+
+    def _e9_cli(self, name, edit, *args):
+        d = os.path.join(self.tmp, name)
+        if not os.path.isdir(d):
+            os.makedirs(d)
+            runs = self.pl.pd.read_csv(os.path.join(self.csv, 'runs.csv'))
+            edit(runs).to_csv(os.path.join(d, 'runs.csv'), index=False)
+        out = tempfile.mkdtemp(dir=self.tmp)
+        p = subprocess.run([sys.executable, PLOTTER, d, '--fig', 'e9_cmax', '--out', out, *args],
+                           capture_output=True, text=True)
+        path = os.path.join(out, 'e9_cmax.csv')
+        return p, self.pl.pd.read_csv(path) if os.path.isfile(path) else None
+
+    def test_e9_cli_takes_the_reused_runs_from_another_host(self):
+        pd = self.pl.pd
+
+        def moved(runs):
+            runs.loc[runs['exp'] == 'E9cmax', 'host'] = 'newhost'
+            return runs
+
+        def two_old_hosts(runs):
+            fast = runs[runs['exp'] == 'E6abl'].copy()
+            fast['host'], fast['time_s'] = 'third', fast['time_s'] / 2
+            return pd.concat([moved(runs), fast])
+
+        p, plain = self._e9_cli('e9_moved', moved)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(int(plain['reused'].sum()), 4)             # 2 tags x 2 benchmarks at 32
+        p, filtered = self._e9_cli('e9_moved', moved, '--host', 'newhost')
+        self.assertEqual(p.returncode, 0, p.stderr)                 # --host does not hide E6abl
+        self.assertEqual(int(filtered['reused'].sum()), 4)
+        p, table = self._e9_cli('e9_two', two_old_hosts)
+        self.assertEqual((p.returncode, table is None), (2, True))
+        self.assertIn('--reuse-host', p.stderr)
+        p, table = self._e9_cli('e9_two', two_old_hosts, '--reuse-host', 'third')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        key = ['bench', 'tag']
+        slow = plain[plain['reused']].set_index(key)['median_s']
+        fast = table[table['reused']].set_index(key)['median_s']
+        for k in slow.index:
+            self.assertAlmostEqual(fast[k], slow[k] / 2, places=5)
+
+    def test_e9_cli_divides_by_the_legacy_suicide_times(self):
+        d = os.path.join(self.tmp, 'legacy_cli')
+        os.makedirs(d)
+        for threads, times in ((16, (14.0, 14.2, 19.0)), (32, (16.0, 16.4, 30.0))):
+            with open(os.path.join(d, f'suicide_{threads}.stm'), 'w') as f:
+                for t in times:
+                    f.write(f'Executing: ./intruder/intruder -a10 -l128 -n262144 -s1 -t {threads}\n'
+                            f'Elapsed time    = {t:.6f} seconds\ncommitted:1, aborted:2 \n')
+        p, table = self._e9_cli('e9_plain', lambda runs: runs, '--suicide-logs', d)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertFalse(table[table['bench'] == 'genome']['speedup'].notna().any())   # no legacy time
+        t = table[table['bench'] == 'intruder'].set_index(['tag', 'threads'])
+        for threads, suicide in ((16, 14.2), (32, 16.4)):            # medians of the legacy logs
+            for tag in ('switch_lafpc_CI_cmax1', 'switch_lafpc_CI_cmax2'):
+                self.assertAlmostEqual(t.loc[(tag, threads), 'speedup'],
+                                       suicide / t.loc[(tag, threads), 'median_s'], places=4)
+            self.assertAlmostEqual(t.loc[('switch_lafpc_CI_cmax1', threads), 'vs_cmax1'], 1.0)
+            self.assertGreater(t.loc[('switch_lafpc_CI_cmax1', threads), 'speedup'], 1.5)
+
+    def test_e9_note_of_the_real_figure_counts_what_it_left_out(self):
+        # legacy suicide times for intruder only: genome loses its 6 swept points and its 2
+        # reference markers, intruder keeps everything
+        d = os.path.join(self.tmp, 'legacy_note')
+        os.makedirs(d)
+        for threads in (16, 32):
+            with open(os.path.join(d, f'suicide_{threads}.stm'), 'w') as f:
+                f.write(f'Executing: ./intruder/intruder -a10 -l128 -n262144 -s1 -t {threads}\n'
+                        'Elapsed time    = 15.000000 seconds\ncommitted:1, aborted:2 \n')
+        seen = []
+        keep = self.pl.note
+        self.pl.note = lambda fig, text: seen.append(text)
+        try:
+            self.pl.e9_cmax(self.pl.Data(self.csv, suicide_logs=d), tempfile.mkdtemp(dir=self.tmp))
+        finally:
+            self.pl.note = keep
+        self.assertEqual(len(seen), 1)
+        self.assertIn('8 points without a suicide time left out (every point of genome)', seen[0])
+        self.assertIn('Hollow markers: E6abl runs at 32 threads', seen[0])
+        self.assertIn(d, seen[0])
 
     def test_e9_legacy_suicide(self):
         d = os.path.join(self.tmp, 'legacy')
@@ -1018,6 +1223,17 @@ class PlotTest(unittest.TestCase):
         p = run('--threads', '16')
         self.assertEqual(p.returncode, 2)
         self.assertIn('several thread counts', p.stderr)
+        self.assertIn('do not pass --threads', p.stderr)
+        one = lambda runs: runs[(runs['exp'] != 'E9cmax') | (runs['threads'] == 32)]
+        p, _ = self._e9_cli('e9_one_count', one)                    # --threads is not the cause
+        self.assertEqual(p.returncode, 2)
+        self.assertIn('several thread counts', p.stderr)
+        self.assertNotIn('--threads', p.stderr)
+        none_ok = lambda runs: runs.assign(ok=runs['ok'] & (runs['exp'] != 'E9cmax'))
+        p, _ = self._e9_cli('e9_none_ok', none_ok)
+        self.assertEqual(p.returncode, 2)
+        self.assertIn('no complete E9cmax run', p.stderr)
+        self.assertNotIn('--threads', p.stderr)
         p = run('--suicide-logs', os.path.join(self.tmp, 'nothing_here'))
         self.assertEqual(p.returncode, 2)
         self.assertIn('nothing_here', p.stderr)

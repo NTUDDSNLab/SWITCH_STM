@@ -1291,15 +1291,26 @@ def write_all(P, out):
     return checks
 
 
+def all_experiments(results, hosts=None):
+    """What '--exp all' means: every experiment, but one of ex.OPTIONAL (added after the first
+    campaign) only where it has a directory, of one of `hosts` if hosts are given. Named in --exp,
+    such an experiment is required like any other."""
+    def ran(exp):
+        return any(os.path.isdir(d) and (not hosts or os.path.basename(d) in hosts)
+                   for d in glob.glob(os.path.join(results, exp, '*')))
+    return [e for e in EXPERIMENTS if e not in ex.OPTIONAL or ran(e)]
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('results_dir')
-    ap.add_argument('--exp', nargs='+', required=True, help=' '.join(EXPERIMENTS) + ' or all')
+    ap.add_argument('--exp', nargs='+', required=True,
+                    help=' '.join(EXPERIMENTS) + f' or all ({" ".join(ex.OPTIONAL)} only where it was run)')
     ap.add_argument('--out', required=True, help='directory for the CSVs')
     ap.add_argument('--host', nargs='+', default=None, help='only these host directories')
     ap.add_argument('--mb', default=None, help='mb.csv for the M4 check (default <results>/E5/<host>/mb.csv)')
     args = ap.parse_args(argv)
-    exps = EXPERIMENTS if args.exp == ['all'] else args.exp
+    exps = all_experiments(args.results_dir, args.host) if args.exp == ['all'] else args.exp
     bad = [e for e in exps if e not in EXP_EXTRA]
     if bad:
         ap.error(f'unknown experiment(s) {bad}; expected {EXPERIMENTS} or all')
