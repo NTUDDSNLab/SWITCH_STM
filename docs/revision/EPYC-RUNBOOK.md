@@ -68,7 +68,7 @@ exists.
 
 ## 2. Pre-flight checks (about 5 minutes)
 
-    python3 -m unittest discover tests/revision          # 200 tests, all OK
+    python3 -m unittest discover tests/revision          # the last line is OK
     make -C tests/switcher check && make -C tests/lat check && make -C tests/tput check
     scripts/revision/check_old_policies_unchanged.sh      # spec §8.2: PASS (baseline: origin/master
                                                           # in this clone, which has no local master)
@@ -172,8 +172,9 @@ The local dry run on 2026-12-01 printed this, using local 32-thread wall times a
 | E6m4 | 15 × 5 | 75 | 3 | 0.1 h |
 | E6m6 | 225 × 5 | 1125 | 5 | ≥ 0.4 h (about 1 h) |
 | **total** | | | | **≥ 9.5 h, about 12 h** |
-| E9cmax (added 2026-12-03) | 210 × 10 | 2100 | 3 | no local data; about 5 h (§10) |
+| E9cmax (added 2026-12-03) | 210 × 10 | 2100 | 30 | no local data; about 5 h, allow 7 (§10) |
 
+- The total is the ten phases of the first campaign. E9cmax comes on top of it.
 - E6m6 is shown as a lower bound because the local run used the reduced grid. 135 of its 225
   EPYC points have no local data. Locally a txbench point took about 2.8 s per run, which puts
   the full phase near 1 h.
@@ -280,7 +281,7 @@ also after a crash or a `kill`, so there is never a stale lock to delete.
 
 On EPYC:
 
-    tar czf parco-epyc-results.tgz results/revision/E{1,2,3,4,5,6abl,6m4,6m6,7,8}/$(hostname) epyc.log epyc_dryrun.txt
+    tar czf parco-epyc-results.tgz results/revision/E{1,2,3,4,5,6abl,6m4,6m6,7,8,9cmax}/$(hostname) epyc.log epyc_dryrun.txt
 
 Then, on the analysis machine, from the SwitchSTM checkout:
 
@@ -295,6 +296,9 @@ and `build/*.log`.
     H=<epyc-host>
     python3 tables/parse_revision.py results/revision --exp all --host $H --out results/revision/_csv/$H
     python3 plot/plot_revision.py results/revision/_csv/$H --fig all --host $H
+
+`all` takes E9cmax, and its figure `e9_cmax`, only where that host ran it: the results of the
+first campaign parse and plot as they did before E9cmax existed. For E9cmax itself, see §10.
 
 The parser:
 
@@ -393,14 +397,40 @@ at 2, 4, 8, 16, 32, 64 and 128 threads. Policies 4-6 have no wait loop in `stm_s
 has nothing to switch to and behaves like suicide plus the switch path, and going to cmax 2 adds
 only the second coroutine. Design: `docs/superpowers/specs/2026-12-02-e9cmax-sweep-design.md`.
 
-    screen -dmS e9 bash -c 'scripts/revision/run_epyc.sh --only E9cmax > epyc_e9.log 2>&1'
+On a new instance, do §1 (clone at the commit that has E9cmax, toolchain on `PATH`) and §2
+(pre-flight) first. §3, the calibration, is for E7 only and is not needed. Then:
 
-- 210 runs × 10 repetitions = 2100 executions, 3 builds.
-- About 5 h. This is not from the dry run (there is no local data): it is the paper campaign's
-  median times per benchmark and thread count (suicide standing in for cmax 1, `switch_laf_CI` for
-  the two cmax 2 configurations) plus the per-run overhead measured in the first campaign's E6abl,
-  which gives 0.55 to 0.95 h per thread count.
-- After an interruption: the same command with `--resume`.
+    screen -dmS e9 bash -c 'scripts/revision/run_epyc.sh --only E9cmax > epyc_e9.log 2>&1'
+    grep -c ' run ' epyc_e9.log            # executions started so far, of 2100
+
+- 210 runs × 10 repetitions = 2100 executions, in 10 rounds. A round builds the three
+  configurations in turn and runs one repetition of each, so that they alternate: the result is
+  cmax 2 against cmax 1, and run one after the other over several hours, a drift of the machine
+  would fall on exactly that comparison. This costs 30 builds instead of 3, about 11 s each on
+  EPYC (measured in the first campaign). `epyc_e9.log` says `round 3/10, build 8/30: ...`.
+- About 5 h; allow 7. This is not from the dry run (there is no local data): it is the paper
+  campaign's median times per benchmark and thread count (suicide standing in for cmax 1,
+  `switch_laf_CI` for the two cmax 2 configurations) plus the per-run overhead measured in the
+  first campaign's E6abl, which gives 0.55 to 0.95 h per thread count. Nothing stands in for
+  `switch_rndpc_CI` at cmax 2, which has never run on EPYC. A point that does not terminate costs
+  3 × 600 s before the runner gives it up for the rest of the phase.
+- After an interruption, or to fill failed runs, resume into another log file (`>` would empty
+  the first one):
+
+      screen -dmS e9 bash -c 'scripts/revision/run_epyc.sh --only E9cmax --resume > epyc_e9_resume.log 2>&1'
+
+  A resume continues round by round and builds only what still has runs to do.
+- If the machine has to be given back early, an interrupted phase is still usable: after k full
+  rounds every point has k repetitions of each configuration. The parser reports the shortfall
+  as `complete` FAILs; the figure and `vs_cmax1` use the runs that are there.
+
+**Copy the results back before the instance is stopped.** On EPYC:
+
+    tar czf parco-e9.tgz results/revision/E9cmax/$(hostname) epyc_e9*.log
+
+On the analysis machine, from the SwitchSTM checkout:
+
+    scp epyc:~/parco/SWITCH_STM/parco-e9.tgz . && tar xzf parco-e9.tgz
 
 **What it does not run.** Nothing that EPYC already has:
 
@@ -409,8 +439,8 @@ only the second coroutine. Design: `docs/superpowers/specs/2026-12-02-e9cmax-swe
   git, so the figure is drawn on the machine that has them.
 - No `switch_laf_CI` cmax 1 and no `switch_lafpc_CI` cmax 5: E6abl has both at 128 threads.
 
-**Parse and plot**, on the machine that has `results/revision/E6abl/<old-host>/` and
-`paper_raw_data/`, after copying `results/revision/E9cmax/` back:
+**Parse and plot**, on the machine that has `results/revision/E6abl/<old-host>/` (from
+`parco-epyc-results.tgz`, §7) and `paper_raw_data/`:
 
     python3 tables/parse_revision.py results/revision --exp E9cmax E6abl --out results/revision/_csv/e9
     python3 plot/plot_revision.py results/revision/_csv/e9 --fig e9_cmax \
@@ -424,6 +454,13 @@ only the second coroutine. Design: `docs/superpowers/specs/2026-12-02-e9cmax-swe
   EPYC one), pass `--host <e9-host>` to the plot; that does not hide the E6abl runs.
 - Without `--suicide-logs` the figure divides by the cmax 1 control of the same phase instead of
   by suicide.
+- The two hollow markers (E6abl's `switch_laf_CI` cmax 1 and `switch_lafpc_CI` cmax 5 at 128
+  threads) are divided by the same number as the lines, so with `--suicide-logs` they stand at
+  another height than in `e6_ablation`, which divides them by E6abl's own suicide runs. Quote
+  speedups over suicide for those two from `e6_ablation`, not from this figure.
+- A benchmark for which the denominator has no time keeps an empty panel that says so, and the
+  note under the figure counts the points left out. A thread count without a complete run is a
+  gap in a line.
 - `e9_cmax.csv` has, per benchmark, thread count and configuration, the median time, the speedup
   the figure shows, and `vs_cmax1`: the cmax 1 median over this median. **`vs_cmax1` of the two
   cmax 2 rows is the answer to the question**, and it uses E9cmax runs only.

@@ -2,7 +2,8 @@
 
 Date: 2026-12-02, amended 2026-12-03. Status: approved in conversation, with the amendments "do
 not rerun configurations that already have EPYC data" and "paper_raw_data holds the earlier EPYC
-data; drop what it makes unnecessary".
+data; drop what it makes unnecessary". Amended again on 2026-12-03 after the final review of the
+implementation: the run order (interleaved) and what `all` means for the parser and the plotter.
 
 ## Intent
 
@@ -43,6 +44,17 @@ switches to the other coroutine on every abort.
 At every thread count: `switch_lafpc_CI` cmax 1, `switch_lafpc_CI` cmax 2, `switch_rndpc_CI`
 cmax 2. EPYC total: 7 thread counts x 3 configurations x 10 benchmarks = 210 runs, x 10
 repetitions = 2100.
+
+Order (amended after the final review): the phase is interleaved. It runs in as many rounds as
+repetitions; a round builds each of the three configurations and runs one repetition of all its
+points. The other phases build a configuration once and run all its repetitions, which here
+would put cmax 1 in the first third of a 5 h phase and cmax 2 in the second, so that any drift
+of the machine would land on the one comparison the phase is for. Cost: 30 builds instead of 3,
+about 11 s each on EPYC.
+
+E9cmax is not part of the first campaign, so it is optional for the tools: `parse_revision.py
+--exp all` includes it only where it has a results directory, and `plot_revision.py --fig all`
+draws `e9_cmax` only when `runs.csv` has E9cmax rows. Named explicitly, both are required.
 
 ## Approaches
 
@@ -88,6 +100,9 @@ against cmax 1 comparison does not.
   `lafpc_CI` cmax 1 / median time, whatever the denominator of the figure).
 - Medians of complete runs; failed runs are counted in the note. genome and ssca2 have a thread
   barrier, which disables switching: marked in their titles.
+- A benchmark whose denominator has no time at any thread count keeps its panel, empty and
+  saying so; the note counts the points left out and names such benchmarks. A thread count
+  without a point is a gap in the line.
 
 ## Left to the builder
 
