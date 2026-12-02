@@ -172,6 +172,7 @@ The local dry run on 2026-12-01 printed this, using local 32-thread wall times a
 | E6m4 | 15 × 5 | 75 | 3 | 0.1 h |
 | E6m6 | 225 × 5 | 1125 | 5 | ≥ 0.4 h (about 1 h) |
 | **total** | | | | **≥ 9.5 h, about 12 h** |
+| E9cmax (added 2026-12-03) | 210 × 10 | 2100 | 3 | no local data; about 5 h (§10) |
 
 - E6m6 is shown as a lower bound because the local run used the reduced grid. 135 of its 225
   EPYC points have no local data. Locally a txbench point took about 2.8 s per run, which puts
@@ -203,8 +204,9 @@ first (step 1). `screen -r parco` attaches to it (it shows nothing, the output i
 when the script exits, so afterwards `screen -ls` no longer lists it; the last lines of
 `epyc.log` say how each phase ended.
 
-The phase order is E8 E1 E7 E3 E4 E2 E5 E6abl E6m4 E6m6. E8, the main table with
-`experiments.NEW_DEFAULT`, runs first. To follow progress inside a phase:
+The phase order is E8 E1 E7 E3 E4 E2 E5 E6abl E6m4 E6m6 E9cmax. E8, the main table with
+`experiments.NEW_DEFAULT`, runs first. E9cmax was added after the first campaign; to run it
+alone, see §10. To follow progress inside a phase:
 
     tail -3 results/revision/E1/$(hostname)/runs.jsonl
     python3 -c "import json;print(json.load(open('results/revision/E1/$(hostname)/summary.json'))['totals'])"
@@ -314,7 +316,8 @@ The figures go to `results/revision/_csv/$H/figures/`:
 - `e4_timeseries`;
 - `e5_switch_costs`;
 - `e6_heatmap` and `e6_ablation`;
-- `e7_mcats`.
+- `e7_mcats`;
+- `e9_cmax` (§10).
 
 Pick one with `--fig e8_main_table`, for example. For MCATS calibration, use `settle_s`, the
 start of the final stable stretch, or "never" (ruling R26). Do not use `calib_end_s`.
@@ -381,3 +384,54 @@ because of a stale `unswitchable` flag; §4(f), a shared `static int decision`, 
 global round robin; and §4(g), with a thread-internal barrier (genome, ssca2) `switcher_run`
 destroys the unfinished coroutines. ssca2 never switches. The new policies 4–6 fix (e) and (f)
 by design. (g) is a documented limitation.
+
+## 10. E9cmax on its own
+
+E9cmax asks whether a second coroutine to switch to helps. It runs the precheck policies
+`switch_lafpc_CI` at cmax 1 and cmax 2 and `switch_rndpc_CI` at cmax 2 on the 10 STAMP benchmarks
+at 2, 4, 8, 16, 32, 64 and 128 threads. Policies 4-6 have no wait loop in `stm_start`, so cmax 1
+has nothing to switch to and behaves like suicide plus the switch path, and going to cmax 2 adds
+only the second coroutine. Design: `docs/superpowers/specs/2026-12-02-e9cmax-sweep-design.md`.
+
+    screen -dmS e9 bash -c 'scripts/revision/run_epyc.sh --only E9cmax > epyc_e9.log 2>&1'
+
+- 210 runs × 10 repetitions = 2100 executions, 3 builds.
+- About 5 h. This is not from the dry run (there is no local data): it is the paper campaign's
+  median times per benchmark and thread count (suicide standing in for cmax 1, `switch_laf_CI` for
+  the two cmax 2 configurations) plus the per-run overhead measured in the first campaign's E6abl,
+  which gives 0.55 to 0.95 h per thread count.
+- After an interruption: the same command with `--resume`.
+
+**What it does not run.** Nothing that EPYC already has:
+
+- No suicide. The paper campaign's logs `paper_raw_data/raw_data/ec2_c6a.48xlarge/suicide_<N>.stm`
+  have it at every thread count (20 repetitions, 18 to 20 complete per benchmark). They are not in
+  git, so the figure is drawn on the machine that has them.
+- No `switch_laf_CI` cmax 1 and no `switch_lafpc_CI` cmax 5: E6abl has both at 128 threads.
+
+**Parse and plot**, on the machine that has `results/revision/E6abl/<old-host>/` and
+`paper_raw_data/`, after copying `results/revision/E9cmax/` back:
+
+    python3 tables/parse_revision.py results/revision --exp E9cmax E6abl --out results/revision/_csv/e9
+    python3 plot/plot_revision.py results/revision/_csv/e9 --fig e9_cmax \
+        --suicide-logs paper_raw_data/raw_data/ec2_c6a.48xlarge
+
+- Do not pass `--host` to the parser here if E9cmax ran on a new instance: its hostname differs
+  from the one E6abl ran on, and the figure needs both. It takes the E6abl runs from the E9cmax
+  host if that host has them, else from the one other host that has them, and names it in its
+  note. With 128-thread E6abl runs of several other hosts in the CSVs, it stops and asks for
+  `--reuse-host <old-host>`. If E9cmax itself is there for several hosts (a local run next to the
+  EPYC one), pass `--host <e9-host>` to the plot; that does not hide the E6abl runs.
+- Without `--suicide-logs` the figure divides by the cmax 1 control of the same phase instead of
+  by suicide.
+- `e9_cmax.csv` has, per benchmark, thread count and configuration, the median time, the speedup
+  the figure shows, and `vs_cmax1`: the cmax 1 median over this median. **`vs_cmax1` of the two
+  cmax 2 rows is the answer to the question**, and it uses E9cmax runs only.
+
+**How far to trust the suicide scale.** The legacy suicide logs are from another commit and
+another session; they carry no CONFIG line and no commit hash. At 128 threads their medians
+differ from the first revision campaign's suicide (E8 and E6abl) by -21% to -30% on kmeans_high,
+-16% to -24% on genome, -15% to -18% on vacation_high and +9% to +60% on yada; the other
+benchmarks are within 10%, bayes within 24%. A speedup over suicide in this figure carries that
+error. The comparison between the lines does not: every point of a panel at one thread count is
+divided by the same number.
