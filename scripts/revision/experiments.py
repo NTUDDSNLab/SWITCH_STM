@@ -29,6 +29,9 @@ Calls made here where spec §6 leaves a detail open (each is in the Task 9 repor
   Policies 4-6 have no wait loop in stm_start, so cmax 1 -> 2 adds only a coroutine to switch to.
   It runs no suicide and nothing else that EPYC already has: the suicide thread sweep is in the
   paper campaign's logs (paper_raw_data/), laf_CI cmax 1 and lafpc_CI cmax 5 at 128 in E6abl.
+  It is interleaved (INTERLEAVED, rounds()): a round builds every configuration and runs one
+  repetition of it, because the result is cmax 2 against cmax 1 and the phase takes hours; run
+  one configuration after the other, any drift of the machine would fall on that comparison.
 """
 from __future__ import annotations
 
@@ -88,6 +91,7 @@ E7_LONG_LABELS = ['mcats', 'suicide', 'switch_laf_CI']
 E7_SWEEP = [1, 2, 4, 8, 16]      # plus the profile's thread count
 E9_THREADS = [2, 4, 8, 16, 32, 64, 128]   # up to the profile's thread count
 E9_NEW = [('switch_lafpc_CI', 1), ('switch_lafpc_CI', 2), ('switch_rndpc_CI', 2)]
+INTERLEAVED = ['E9cmax']         # phases whose configurations alternate, one repetition a round
 
 TXB_RW = [2, 8, 32, 128, 512]
 TXB_LOG2S = [10, 14, 20]
@@ -270,6 +274,13 @@ def runs_required(exp, profile):
     if exp == 'E5':
         return 1                       # run_all.sh repeats every measurement 30 times itself
     return RUNS[exp] if profile == 'epyc' else LOCAL_RUNS
+
+
+def rounds(exp, required):
+    """In how many rounds rev_run.py runs the `required` repetitions of `exp`: 1 = every
+    repetition of a configuration after one build of it; an interleaved phase rebuilds every
+    configuration for each repetition."""
+    return required if exp in INTERLEAVED else 1
 
 
 def build(exp, profile, default_policy=None):

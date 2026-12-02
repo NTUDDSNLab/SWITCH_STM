@@ -184,6 +184,15 @@ class RegistryTest(unittest.TestCase):
         self.assertEqual(ex.runs_required('E9cmax', 'epyc'), 10)
         self.assertEqual(ex.runs_required('E9cmax', 'local'), 3)
 
+    def test_only_e9cmax_is_interleaved(self):
+        # One repetition of every configuration per round (final review, 2026-12-03): cmax 2 is
+        # compared with cmax 1, and the phase takes hours.
+        self.assertEqual(ex.rounds('E9cmax', 10), 10)
+        self.assertEqual(ex.rounds('E9cmax', 3), 3)
+        for exp in ex.EXPERIMENTS:
+            if exp != 'E9cmax':
+                self.assertEqual(ex.rounds(exp, 20), 1, exp)
+
     def test_cmax_default_everywhere_except_ablation(self):
         for exp in ex.EXPERIMENTS:
             for r in ex.build(exp, 'epyc'):
@@ -363,6 +372,46 @@ class PhaseTest(unittest.TestCase):
                                builder=self.builder, executor=self.executor_ok, log=quiet)
         self.assertEqual((rc, self.calls, self.builds), (rev_run.RC_OK, [], []))
 
+    def test_rounds_alternate_the_configurations(self):
+        # An interleaved phase: every round builds each configuration and runs its share of the
+        # repetitions, so that drift over the phase does not fall on one configuration.
+        self.crash_next_suicide = False
+        rc = self.phase(self.runs, required=4, resume=False, rounds=2)
+        self.assertEqual(rc, rev_run.RC_OK)
+        self.assertEqual(self.calls, (['suicide'] * 2 + ['switch_lafpc_CI'] * 2) * 2)
+        self.assertEqual(self.builds, [self.runs[0].config_key, self.runs[1].config_key] * 2)
+        for log in ('suicide_32.stm', 'switch_lafpc_CI_32.stm'):
+            self.assertEqual(rev_run.count_complete_runs(self.read(log), GENOME), 4)
+        self.assertEqual([r['label'] for r in self.records()], self.calls)
+
+    def test_more_rounds_than_repetitions_is_one_repetition_per_round(self):
+        self.crash_next_suicide = False
+        self.assertEqual(self.phase(self.runs, required=2, resume=False, rounds=5), rev_run.RC_OK)
+        self.assertEqual(self.calls, ['suicide', 'switch_lafpc_CI'] * 2)
+        self.assertEqual(len(self.builds), 4)
+
+    def test_rounds_resume_builds_only_what_has_a_shortfall(self):
+        rc = self.phase(self.runs, required=2, resume=False, rounds=2)   # first suicide run crashes
+        self.assertEqual(rc, rev_run.RC_FAILED_RUNS)
+        self.assertEqual(self.calls, ['suicide', 'switch_lafpc_CI'] * 2)
+        self.builds.clear()
+        self.calls.clear()
+        self.assertEqual(self.phase(self.runs, required=2, resume=True, rounds=2), rev_run.RC_OK)
+        self.assertEqual(self.calls, ['suicide'])
+        self.assertEqual(self.builds, [self.runs[0].config_key])
+
+    def test_round_slices(self):
+        a, b = self.runs
+        need = {a.ident: 5, b.ident: 2}
+        got = [(j, key, lo, hi) for j, key, _, lo, hi in rev_run.round_slices(self.runs, need, 1)]
+        self.assertEqual(got, [(0, a.config_key, 0, 5), (0, b.config_key, 0, 5)])
+        got = [(j, key, lo, hi) for j, key, _, lo, hi in rev_run.round_slices(self.runs, need, 5)]
+        self.assertEqual(got, [(0, a.config_key, 0, 1), (0, b.config_key, 0, 1),
+                               (1, a.config_key, 1, 2), (1, b.config_key, 1, 2),
+                               (2, a.config_key, 2, 3), (3, a.config_key, 3, 4),
+                               (4, a.config_key, 4, 5)])
+        self.assertEqual(rev_run.round_slices(self.runs, {a.ident: 0, b.ident: 0}, 3), [])
+
     def test_refuses_existing_results_without_resume(self):
         rev_run.run_phase('EX', self.runs[1:], self.tmp, required=1, resume=False,
                           builder=self.builder, executor=self.executor_ok, log=quiet)
@@ -456,9 +505,30 @@ class EstimateTest(unittest.TestCase):
         est = rev_run.estimate_phase('E8', runs, 20, self.tmp)
         self.assertEqual(est['missing'], 0)
         self.assertAlmostEqual(est['seconds'], 50 * 20 * 2.0 + 5 * 60.0)
+        # interleaved in 4 rounds: the same executions, every configuration built 4 times
+        est = rev_run.estimate_phase('E8', runs, 20, self.tmp, rounds=4)
+        self.assertEqual(est['rebuilds'], 20)
+        self.assertAlmostEqual(est['seconds'], 50 * 20 * 2.0 + 20 * 60.0)
 
 
 class DryRunTest(unittest.TestCase):
+    def test_dry_run_of_an_interleaved_phase_says_so(self):
+        def run(exp, mode):
+            p = subprocess.run([sys.executable, REV_RUN, exp, '--profile', 'epyc', mode],
+                               cwd=ROOT, capture_output=True, text=True)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            return p.stdout.splitlines()
+        out = run('E9cmax', '--dry-run')
+        head = [l for l in out if not CMD_LINE.match(l)]        # short failure messages
+        self.assertTrue(any('3 configurations (30 rebuilds)' in l for l in head), head)
+        self.assertTrue(any('interleaved: 10 rounds' in l for l in head), head)
+        self.assertEqual(sum(bool(CMD_LINE.match(l)) for l in out), 210)
+        est = [l for l in run('E9cmax', '--estimate') if 'E9cmax' in l]
+        self.assertRegex(est[0], r'210 runs x10\s+2100 executions\s+30 rebuilds')
+        head = [l for l in run('E8', '--dry-run') if not CMD_LINE.match(l)]
+        self.assertTrue(any('5 configurations (5 rebuilds)' in l for l in head), head)
+        self.assertFalse(any('interleaved' in l for l in head), head)
+
     def test_dry_run_lists_commands(self):
         out_dir = os.path.join(ROOT, 'results', 'revision', 'E1', ex.hostname())
         existed = os.path.exists(out_dir)

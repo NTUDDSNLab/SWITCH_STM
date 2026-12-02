@@ -8,7 +8,9 @@ Usage:
   rev_run.py <exp> [<exp> ...] --profile epyc --estimate [--resume]
 
 Runs are grouped by build configuration (one rebuild each, through simulation_function's
-simulate_*(simulation_times=0), or mcats_run.build for MCATS). Each run's output is appended to
+simulate_*(simulation_times=0), or mcats_run.build for MCATS). An interleaved phase
+(experiments.INTERLEAVED: E9cmax) instead goes round by round: a round builds every configuration
+and runs one repetition of its runs, so the configurations alternate over the phase. Each run's output is appended to
 <out-root>/<exp>/<host>/<label>_<threads>.stm in run_tests' format ('Executing: <cmd>' + output,
 plus 'RUN_FAILED: <status> cmd=<cmd>' after a crash, a non-zero exit or the 600 s timeout).
 After every run the CONFIG: line is compared with the label's expected configuration; a
@@ -620,6 +622,24 @@ def plan(runs, out_dir, required):
     return need, done, existing
 
 
+def round_slices(runs, need, rounds=1):
+    """The builds of a phase, in order: [(round, config key, its runs, lo, hi)]. A build is
+    followed by the repetitions lo <= rep < hi of its runs' shortfall (need). With rounds = 1
+    that is every repetition of one configuration after the other. With more, the shortfall is
+    cut into that many rounds (at most one per repetition) and every round builds each
+    configuration that still has work in it, so the configurations alternate."""
+    todo = [r for r in runs if need[r.ident] > 0]
+    most = max((need[r.ident] for r in todo), default=0)
+    n = max(1, min(rounds, most))
+    slices = []
+    for j in range(n):
+        lo, hi = j * most // n, (j + 1) * most // n
+        for key, group in ex.configs(todo).items():
+            if any(need[r.ident] > lo for r in group):
+                slices.append((j, key, group, lo, hi))
+    return slices
+
+
 def write_meta(out_dir, meta):
     argv, extra = meta
     path = revlib.write_meta(out_dir, argv, dict(extra, runner=RUNNER))
@@ -630,10 +650,11 @@ def write_meta(out_dir, meta):
 
 
 def run_phase(exp, runs, out_dir, required, resume, builder, executor, profile='test', meta=None,
-              max_consec_timeouts=MAX_CONSEC_TIMEOUTS, log=print, across_commits=False):
+              max_consec_timeouts=MAX_CONSEC_TIMEOUTS, log=print, across_commits=False, rounds=1):
     """Run the shortfall of every Run; return RC_OK or RC_FAILED_RUNS. Raises Refused or
     PhaseAborted. builder(key, runs, out_dir) builds one configuration; executor(run)
-    returns (output, status, wall_s). meta = (argv, extra fields) for meta.json."""
+    returns (output, status, wall_s). meta = (argv, extra fields) for meta.json. rounds: see
+    round_slices."""
     need, done, existing = plan(runs, out_dir, required)
     head = git_head()
     problem = resume_problem(out_dir, resume, any(existing.values()), any(need.values()),
@@ -648,16 +669,19 @@ def run_phase(exp, runs, out_dir, required, resume, builder, executor, profile='
         return RC_OK
     os.makedirs(out_dir, exist_ok=True)
     write_meta(out_dir, meta or ([RUNNER], {}))
-    groups = ex.configs(todo)
+    slices = round_slices(runs, need, rounds)
+    n_rounds = slices[-1][0] + 1
     skipped = set()
+    timeouts = collections.Counter()      # per run, so it carries over the rounds
     total = sum(need[r.ident] for r in todo)
     k = 0
     try:
-        for gi, (key, group) in enumerate(groups.items(), 1):
-            log(f'[{exp}] {stamp()} build {gi}/{len(groups)}: {ex.describe_config(key)}', flush=True)
+        for bi, (j, key, group, lo, hi) in enumerate(slices, 1):
+            which = f'round {j + 1}/{n_rounds}, ' if n_rounds > 1 else ''
+            log(f'[{exp}] {stamp()} {which}build {bi}/{len(slices)}: {ex.describe_config(key)}',
+                flush=True)
             builder(key, group, out_dir)
-            timeouts = collections.Counter()
-            for rep in range(max(need[r.ident] for r in group)):
+            for rep in range(lo, hi):
                 for r in group:
                     if need[r.ident] <= rep or r.ident in skipped:
                         continue
@@ -777,15 +801,17 @@ def lookup_time(samples, run):
     return statistics.median(vals)
 
 
-def estimate_phase(exp, runs, required, results_root, need=None):
+def estimate_phase(exp, runs, required, results_root, need=None, rounds=1):
     samples = load_local_samples(results_root)
-    total, missing, counted, execs, rebuilds = 0.0, 0, 0, 0, set()
+    total, missing, counted, execs = 0.0, 0, 0, 0
+    if need is None:
+        need = {r.ident: required for r in runs}
+    rebuilds = round_slices(runs, need, rounds)
     for r in runs:
-        n = required if need is None else need[r.ident]
+        n = need[r.ident]
         if n <= 0:
             continue
         execs += n
-        rebuilds.add(r.config_key)
         t = lookup_time(samples, r)
         if t is None:
             missing += 1
@@ -837,14 +863,17 @@ def parse_threads(s):
 
 
 def print_plan(exp, runs, required, out_dir, resume, need, existing, profile, out_root,
-               pin_cpu=None):
+               pin_cpu=None, rounds=1):
     groups = ex.configs(runs)
     execs = sum(need[r.ident] for r in runs) if resume else len(runs) * required
+    full = round_slices(runs, {r.ident: required for r in runs}, rounds)
     print(f'== {exp} (profile {profile}): {len(runs)} runs x {required} = {len(runs) * required} '
-          f'executions, {len(groups)} configurations ({len(groups)} rebuilds), out: {out_dir}')
+          f'executions, {len(groups)} configurations ({len(full)} rebuilds), out: {out_dir}')
+    if rounds > 1:
+        print(f'   interleaved: {min(rounds, required)} rounds; a round builds every configuration '
+              'and runs its share of the repetitions, so the configurations alternate')
     if resume:
-        print(f'   --resume: {execs} executions to go, '
-              f'{sum(1 for g in groups.values() if any(need[r.ident] for r in g))} rebuilds')
+        print(f'   --resume: {execs} executions to go, {len(round_slices(runs, need, rounds))} rebuilds')
     if pin_cpu is not None:
         print(f'   pinned runs: pinned with taskset -c {pin_cpu} (the CPU of microbench/run_all.sh)')
     for gi, (key, group) in enumerate(groups.items(), 1):
@@ -852,7 +881,7 @@ def print_plan(exp, runs, required, out_dir, resume, need, existing, profile, ou
         for r in group:
             n = f'x{need[r.ident]} of {required}' if resume else f'x{required}'
             print(f'  [{n}] {r.full_cmd}  -> {r.log_name}')
-    est = estimate_phase(exp, runs, required, out_root, need if resume else None)
+    est = estimate_phase(exp, runs, required, out_root, need if resume else None, rounds)
     print(f'estimate ({exp}): {format_estimate(est)}')
 
 
@@ -881,7 +910,7 @@ def do_experiment(exp, args, argv):
         except (OSError, subprocess.SubprocessError, ValueError, IndexError):
             pin_cpu = None                  # preflight reports it
         print_plan(exp, runs, required, out_dir, args.resume, need, existing, args.profile,
-                   args.out_root, pin_cpu)
+                   args.out_root, pin_cpu, ex.rounds(exp, required))
         for p in problems:
             print(f'WARNING: a real run would refuse to start: {p}')
         return RC_OK
@@ -900,6 +929,9 @@ def do_experiment(exp, args, argv):
                   'env_CC': os.environ.get('CC')}
     if exp == 'E8':
         meta_extra['new_default'] = args.default_policy or ex.NEW_DEFAULT
+    rounds = ex.rounds(exp, required)
+    if rounds > 1:
+        meta_extra['rounds'] = rounds
     if any(r.kind == 'mcats' for r in runs):
         meta_extra['yada_fix_mcats'] = yada_fix_state(os.path.join(ex.MCATS_DIR, 'stamp'))
         meta_extra['mcats_conf'] = mcats_conf_meta(runs)
@@ -916,7 +948,7 @@ def do_experiment(exp, args, argv):
                          lambda r: execute(r, out_dir, pin_cpu if r.pinned else None),
                          profile=args.profile,
                          meta=(argv, meta_extra), max_consec_timeouts=args.max_consecutive_timeouts,
-                         across_commits=args.resume_across_commits)
+                         across_commits=args.resume_across_commits, rounds=rounds)
     finally:
         builder.restore()
 
@@ -976,7 +1008,8 @@ def main(argv=None):
                 need = {runs[0].ident: 0 if e5_complete(out_dir) else 1}
             else:
                 need = plan(runs, out_dir, required)[0]
-            est = estimate_phase(exp, runs, required, args.out_root, need if args.resume else None)
+            est = estimate_phase(exp, runs, required, args.out_root, need if args.resume else None,
+                                 ex.rounds(exp, required))
             print(f'  {exp:6s} {est["runs"]:5d} runs x{required:<3d} {est["executions"]:6d} executions '
                   f'{est["rebuilds"]:3d} rebuilds  {format_estimate(est)}')
             if est['seconds'] is None or est['missing']:
