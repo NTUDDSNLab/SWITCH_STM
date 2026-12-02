@@ -68,7 +68,7 @@ from scripts.revision.inputs import LONG_INPUTS  # noqa: E402
 # Instrumentation flags every run of an experiment is built with (experiments.build).
 # tests/revision/test_parse_revision.py checks this table against the registry.
 EXP_EXTRA = {'E1': (ex.MP,), 'E2': (ex.SWDBG,), 'E3': (ex.LAT,), 'E4': (ex.TS,), 'E5': (),
-             'E6abl': (), 'E6m4': (), 'E6m6': (), 'E7': (ex.TS,), 'E8': ()}
+             'E6abl': (), 'E6m4': (), 'E6m6': (), 'E7': (ex.TS,), 'E8': (), 'E9cmax': ()}
 EXPERIMENTS = list(ex.EXPERIMENTS)
 
 KEY_COLS = ['exp', 'host', 'label', 'tag', 'cmax', 'bench', 'threads', 'run_idx', 'run_id', 'ok']

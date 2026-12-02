@@ -4,7 +4,7 @@
 #   scripts/revision/run_epyc.sh [--dry-run] [--resume] [--only E3,E4] [--default-policy LABEL]
 #        [--resume-across-commits] [--allow-oversubscribe] [--max-consecutive-timeouts N]
 #
-# Phases, in this order (E8, the main table, first): E8 E1 E7 E3 E4 E2 E5 E6abl E6m4 E6m6.
+# Phases, in this order (E8, the main table, first): E8 E1 E7 E3 E4 E2 E5 E6abl E6m4 E6m6 E9cmax.
 # First prints the estimated wall time per phase: the median local-profile wall time of each
 # run (runs.jsonl under results/revision/*/*/, x1.0), times its repetitions, plus 60 s per
 # rebuild ('unknown' without local data). Then runs each phase with rev_run.py and timestamps
@@ -22,7 +22,7 @@
 set -u
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ARGV="$*"
-PHASES=(E8 E1 E7 E3 E4 E2 E5 E6abl E6m4 E6m6)
+PHASES=(E8 E1 E7 E3 E4 E2 E5 E6abl E6m4 E6m6 E9cmax)
 DRY=0
 OPTS=()
 ONLY=""

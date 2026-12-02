@@ -417,6 +417,23 @@ def build(root):
 
     # E2's phase stopped before switch_rndpc: planned in summary.json, no block in the logs
     T.plan('E2', 'switch_rndpc', 'intruder', 32, f"{CMD['intruder']} 32", extra=[SWDBG])
+    # E9cmax: the precheck policies with one coroutine and with two, 16 and 32 threads, intruder +
+    # genome, 2 runs; no suicide (the figure divides by cmax 1 or by legacy suicide logs). Last,
+    # so that the timestamps of the experiments above stay as they were.
+    T.meta('E9cmax', 2)
+    e9 = {16: [('switch_lafpc_CI', 1, 7.0, 0.60), ('switch_lafpc_CI', 2, 5.0, 0.59),
+               ('switch_rndpc_CI', 2, 5.5, 0.61)],
+          32: [('switch_lafpc_CI', 1, 8.2, 0.57), ('switch_lafpc_CI', 2, 4.4, 0.56),
+               ('switch_rndpc_CI', 2, 4.8, 0.58)]}
+    for threads, rows in e9.items():
+        for label, cmax, ti, tg in rows:
+            for k in range(2):
+                cfg = config(label, cmax=cmax)
+                T.run('E9cmax', label, 'intruder', threads, intruder(cfg, ti + 0.05 * k, 23428285, 9067750),
+                      cmax=cmax)
+                T.run('E9cmax', label, 'genome', threads, genome(cfg, tg + 0.01 * k, 2500228, 255586),
+                      cmax=cmax)
+
     T.summaries()
 
 

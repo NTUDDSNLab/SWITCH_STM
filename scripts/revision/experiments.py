@@ -24,6 +24,11 @@ Calls made here where spec §6 leaves a detail open (each is in the Task 9 repor
 - The local profile runs a reduced E6 M6 sweep (R+W in {2, 32, 512}, theta in {0, 1.2}).
 - E6m4 (M4, 1 thread) runs pinned with taskset to the CPU microbench/run_all.sh measures M1-M3
   on (scripts/revision/cpusel.py), so spec §8.9's M4 vs M1-M3 check compares one CPU (R22 m4).
+- E9cmax (docs/superpowers/specs/2026-12-02-e9cmax-sweep-design.md) is not part of spec §6: the
+  precheck policies with one coroutine and with two, over the thread counts 2 to the profile's.
+  Policies 4-6 have no wait loop in stm_start, so cmax 1 -> 2 adds only a coroutine to switch to.
+  It runs no suicide and nothing else that EPYC already has: the suicide thread sweep is in the
+  paper campaign's logs (paper_raw_data/), laf_CI cmax 1 and lafpc_CI cmax 5 at 128 in E6abl.
 """
 from __future__ import annotations
 
@@ -52,11 +57,12 @@ from scripts.revision.inputs import LONG_INPUTS  # noqa: E402
 NEW_DEFAULT: str = 'switch_lafpc_CI'
 
 DEFAULT_CMAX = 5
-RUNS = {'E8': 20, 'E1': 20, 'E2': 5, 'E3': 5, 'E4': 5, 'E6abl': 20, 'E6m4': 5, 'E6m6': 5, 'E7': 10}
+RUNS = {'E8': 20, 'E1': 20, 'E2': 5, 'E3': 5, 'E4': 5, 'E6abl': 20, 'E6m4': 5, 'E6m6': 5, 'E7': 10,
+        'E9cmax': 10}
 LOCAL_RUNS = 3
 THREADS = {'epyc': 128, 'local': 32}
-EXPERIMENTS = ['E1', 'E2', 'E3', 'E4', 'E5', 'E6abl', 'E6m4', 'E6m6', 'E7', 'E8']
-EPYC_PHASES = ['E8', 'E1', 'E7', 'E3', 'E4', 'E2', 'E5', 'E6abl', 'E6m4', 'E6m6']
+EXPERIMENTS = ['E1', 'E2', 'E3', 'E4', 'E5', 'E6abl', 'E6m4', 'E6m6', 'E7', 'E8', 'E9cmax']
+EPYC_PHASES = ['E8', 'E1', 'E7', 'E3', 'E4', 'E2', 'E5', 'E6abl', 'E6m4', 'E6m6', 'E9cmax']
 
 LAT = 'STM_LATENCY_PROFILE'
 TS = 'STM_THROUGHPUT_SAMPLE'
@@ -80,6 +86,8 @@ E6_M6_CONFIGS = E6_ABLATION + [('switch_rnd_CI', DEFAULT_CMAX)]
 E6_M4_LABELS = ['suicide', 'switch_laf_CI', 'switch_lafpc_CI']
 E7_LONG_LABELS = ['mcats', 'suicide', 'switch_laf_CI']
 E7_SWEEP = [1, 2, 4, 8, 16]      # plus the profile's thread count
+E9_THREADS = [2, 4, 8, 16, 32, 64, 128]   # up to the profile's thread count
+E9_NEW = [('switch_lafpc_CI', 1), ('switch_lafpc_CI', 2), ('switch_rndpc_CI', 2)]
 
 TXB_RW = [2, 8, 32, 128, 512]
 TXB_LOG2S = [10, 14, 20]
@@ -302,6 +310,9 @@ def build(exp, profile, default_policy=None):
         if parse_label(default)[0] is None:
             raise ValueError(f"default policy '{default}' is not a switch label")
         return [_run(l, b, T) for l in BASELINES + [default] for b in STAMP10]
+    if exp == 'E9cmax':
+        return [_run(l, b, t, cmax=c) for l, c in E9_NEW for t in E9_THREADS if t <= T
+                for b in STAMP10]
     raise ValueError(f"unknown experiment '{exp}' (expected one of {EXPERIMENTS})")
 
 

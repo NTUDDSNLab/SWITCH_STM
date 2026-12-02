@@ -106,7 +106,7 @@ class RegistryTest(unittest.TestCase):
 
     def test_runs_and_threads_per_profile(self):
         self.assertEqual(ex.RUNS, {'E8': 20, 'E1': 20, 'E2': 5, 'E3': 5, 'E4': 5, 'E6abl': 20,
-                                   'E6m4': 5, 'E6m6': 5, 'E7': 10})
+                                   'E6m4': 5, 'E6m6': 5, 'E7': 10, 'E9cmax': 10})
         for exp in ex.RUNS:
             self.assertEqual(ex.runs_required(exp, 'epyc'), ex.RUNS[exp])
             self.assertEqual(ex.runs_required(exp, 'local'), 3)
@@ -167,10 +167,29 @@ class RegistryTest(unittest.TestCase):
         self.assertEqual({r.threads for r in local_sweep}, {1, 2, 4, 8, 16, 32})
         self.assertEqual(len(ex.build('E7', 'epyc')), 6 * 10 + 3 * 3)
 
+    def test_e9cmax_matches_spec(self):
+        # One extra coroutine or none, for the precheck policies, at every thread count. No
+        # suicide: the figure reuses the paper campaign's logs (spec 2026-12-02, amended 12-03).
+        runs = ex.build('E9cmax', 'epyc')
+        new = {('switch_lafpc_CI', 1), ('switch_lafpc_CI', 2), ('switch_rndpc_CI', 2)}
+        self.assertEqual(len(runs), 7 * 3 * 10)
+        self.assertEqual({r.threads for r in runs}, {2, 4, 8, 16, 32, 64, 128})
+        self.assertEqual({r.bench for r in runs}, set(ex.STAMP10))
+        for t in (2, 4, 8, 16, 32, 64, 128):
+            self.assertEqual({(r.label, r.cmax) for r in runs if r.threads == t}, new)
+        self.assertEqual({r.tag for r in runs}, {'switch_lafpc_CI_cmax1', 'switch_lafpc_CI_cmax2',
+                                                 'switch_rndpc_CI_cmax2'})
+        self.assertTrue(all(not r.extra and not r.pinned for r in runs))
+        self.assertEqual({r.threads for r in ex.build('E9cmax', 'local')}, {2, 4, 8, 16, 32})
+        self.assertEqual(ex.runs_required('E9cmax', 'epyc'), 10)
+        self.assertEqual(ex.runs_required('E9cmax', 'local'), 3)
+
     def test_cmax_default_everywhere_except_ablation(self):
         for exp in ex.EXPERIMENTS:
             for r in ex.build(exp, 'epyc'):
-                if r.cmax != 5:
+                if exp == 'E9cmax':
+                    self.assertIn((r.label, r.cmax), ex.E9_NEW)
+                elif r.cmax != 5:
                     self.assertIn(exp, ('E6abl', 'E6m6'))
                     self.assertEqual((r.label, r.cmax), ('switch_laf_CI', 1))
 
@@ -192,10 +211,10 @@ class RegistryTest(unittest.TestCase):
 
     def test_phase_order(self):
         self.assertEqual(ex.EPYC_PHASES, ['E8', 'E1', 'E7', 'E3', 'E4', 'E2', 'E5', 'E6abl',
-                                          'E6m4', 'E6m6'])
+                                          'E6m4', 'E6m6', 'E9cmax'])
         with open(os.path.join(ROOT, 'scripts', 'revision', 'run_epyc.sh')) as f:
             text = f.read()
-        self.assertIn('PHASES=(E8 E1 E7 E3 E4 E2 E5 E6abl E6m4 E6m6)', text)
+        self.assertIn('PHASES=(E8 E1 E7 E3 E4 E2 E5 E6abl E6m4 E6m6 E9cmax)', text)
 
     def test_time_patterns_reused(self):
         gc = ex.load_generate_csv()
