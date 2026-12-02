@@ -943,6 +943,85 @@ class PlotTest(unittest.TestCase):
                 path = os.path.join(out, f'{name}.{ext}')
                 self.assertTrue(os.path.getsize(path) > 0, path)
 
+    # ---- E9cmax: the denominator only sets the scale; reused rows may come from another host ----
+
+    def _e9(self):
+        runs = self.pl.pd.read_csv(os.path.join(self.csv, 'runs.csv'))
+        runs['ok'] = runs['ok'].astype(str) == 'True'
+        sweep = runs[(runs['exp'] == 'E9cmax') & runs['ok']]
+        return runs, sweep, sweep[sweep['tag'] == self.pl.E9_CONTROL][['bench', 'threads', 'time_s']]
+
+    def test_e9_speedups(self):
+        runs, sweep, control = self._e9()
+        host = sweep['host'].iloc[0]
+        reused, src = self.pl.e9_reused(runs, host, 32)
+        self.assertEqual(src, host)
+        self.assertEqual(set(reused['tag']), set(self.pl.E9_REUSE_TAGS))
+        med = lambda df, tag, t: df[(df['tag'] == tag) & (df['bench'] == 'intruder')
+                                    & (df['threads'] == t)]['time_s'].median()
+        sp = self.pl.e9_speedups(sweep, reused, control).set_index(['tag', 'bench', 'threads'])
+        for t in (16, 32):
+            want = med(sweep, 'switch_lafpc_CI_cmax1', t) / med(sweep, 'switch_lafpc_CI_cmax2', t)
+            self.assertAlmostEqual(sp.loc[('switch_lafpc_CI_cmax2', 'intruder', t), 'speedup'], want)
+            self.assertAlmostEqual(sp.loc[('switch_lafpc_CI_cmax1', 'intruder', t), 'speedup'], 1.0)
+        self.assertTrue(sp.loc[('switch_laf_CI_cmax1', 'intruder', 32), 'reused'])
+        self.assertFalse(sp.loc[('switch_lafpc_CI_cmax2', 'intruder', 32), 'reused'])
+        # another denominator rescales speedup and leaves vs_cmax1 alone
+        base = self.pl.pd.DataFrame({'bench': ['intruder'] * 2, 'threads': [16, 16], 'time_s': [10.0, 30.0]})
+        sp2 = self.pl.e9_speedups(sweep, reused, base).set_index(['tag', 'bench', 'threads'])
+        key = ('switch_lafpc_CI_cmax2', 'intruder', 16)
+        self.assertAlmostEqual(sp2.loc[key, 'speedup'], 20.0 / med(sweep, 'switch_lafpc_CI_cmax2', 16))
+        self.assertAlmostEqual(sp2.loc[key, 'vs_cmax1'], sp.loc[key, 'vs_cmax1'])
+        self.assertEqual(set(sp2.index.get_level_values('bench')), {'intruder'})   # genome: no denominator
+        self.assertEqual(set(sp2.index.get_level_values('threads')), {16})
+
+    def test_e9_reuses_another_host(self):
+        runs, _, _ = self._e9()
+        runs.loc[runs['exp'] == 'E9cmax', 'host'] = 'newhost'
+        reused, src = self.pl.e9_reused(runs, 'newhost', 32)
+        self.assertNotEqual(src, 'newhost')
+        self.assertFalse(reused.empty)
+        extra = runs[runs['exp'] == 'E6abl'].copy()
+        extra['host'] = 'third'
+        both = self.pl.pd.concat([runs, extra])
+        with self.assertRaisesRegex(self.pl.NoData, '--reuse-host'):
+            self.pl.e9_reused(both, 'newhost', 32)
+        self.assertEqual(self.pl.e9_reused(both, 'newhost', 32, 'third')[1], 'third')
+        self.assertEqual(self.pl.e9_reused(runs[runs['exp'] == 'E9cmax'], 'newhost', 32)[1], '')
+
+    def test_e9_legacy_suicide(self):
+        d = os.path.join(self.tmp, 'legacy')
+        os.makedirs(d)
+        block = ('Executing: ./intruder/intruder -a10 -l128 -n262144 -s1 -t 16\n'
+                 'Elapsed time    = {} seconds\ncommitted:1, aborted:2 \n')
+        with open(os.path.join(d, 'suicide_16.stm'), 'w') as f:
+            f.write(block.format('8.000000') + block.format('10.000000')
+                    + 'Executing: ./intruder/intruder -a10 -l128 -n262144 -s1 -t 16\nSegmentation fault\n')
+        with open(os.path.join(d, 'switch_laf_16.stm'), 'w') as f:
+            f.write(block.format('1.000000'))
+        leg = self.pl.legacy_suicide(d)
+        self.assertEqual(sorted(leg['time_s']), [8.0, 10.0])
+        self.assertEqual(set(zip(leg['bench'], leg['threads'])), {('intruder', 16)})
+        with self.assertRaisesRegex(self.pl.NoData, 'nothing_here'):
+            self.pl.legacy_suicide(os.path.join(self.tmp, 'nothing_here'))
+
+    def test_e9_cli(self):
+        out = os.path.join(self.tmp, 'fig_e9')
+        run = lambda *a: subprocess.run([sys.executable, PLOTTER, self.csv, '--fig', 'e9_cmax',
+                                         '--out', out, *a], capture_output=True, text=True)
+        p = run()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        table = self.pl.pd.read_csv(os.path.join(out, 'e9_cmax.csv'))
+        self.assertEqual(list(table.columns), ['bench', 'threads', 'tag', 'n', 'median_s', 'speedup',
+                                               'vs_cmax1', 'reused'])
+        self.assertEqual(set(table['threads']), {16, 32})
+        p = run('--threads', '16')
+        self.assertEqual(p.returncode, 2)
+        self.assertIn('several thread counts', p.stderr)
+        p = run('--suicide-logs', os.path.join(self.tmp, 'nothing_here'))
+        self.assertEqual(p.returncode, 2)
+        self.assertIn('nothing_here', p.stderr)
+
     def test_e8_table_uses_meta_default(self):
         out = os.path.join(self.tmp, 'e8')
         with contextlib.redirect_stdout(io.StringIO()):

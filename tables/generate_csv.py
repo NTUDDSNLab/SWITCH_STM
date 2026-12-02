@@ -20,24 +20,65 @@ TIME_PATTERNS = {
     'txbench': r'Time\s+=\s+(\d+\.\d+)'
 }
 
-def parse_log_files(log_dir, output_csv='stm_results.csv'):
-    # Patterns
-    exec_patterns = {
-        'yada': r'Executing: ./yada/yada',
-        'intruder': r'Executing: ./intruder/intruder',
-        'kmeans_low': r'Executing: ./kmeans/kmeans -m40 -n40',
-        'kmeans_high': r'Executing: ./kmeans/kmeans -m15 -n15',
-        'bayes': r'Executing: ./bayes/bayes',
-        'vacation_low': r'Executing: ./vacation/vacation -n2 -q90 -u98',
-        'vacation_high': r'Executing: ./vacation/vacation -n4 -q60 -u90',
-        'genome': r'Executing: ./genome/genome',
-        'labyrinth': r'Executing: ./labyrinth/labyrinth',
-        'ssca2': r'Executing: ./ssca2/ssca2',
-        'txbench': r'Executing: ./txbench/txbench'
-    }
-    
-    time_patterns = TIME_PATTERNS
+EXEC_PATTERNS = {
+    'yada': r'Executing: ./yada/yada',
+    'intruder': r'Executing: ./intruder/intruder',
+    'kmeans_low': r'Executing: ./kmeans/kmeans -m40 -n40',
+    'kmeans_high': r'Executing: ./kmeans/kmeans -m15 -n15',
+    'bayes': r'Executing: ./bayes/bayes',
+    'vacation_low': r'Executing: ./vacation/vacation -n2 -q90 -u98',
+    'vacation_high': r'Executing: ./vacation/vacation -n4 -q60 -u90',
+    'genome': r'Executing: ./genome/genome',
+    'labyrinth': r'Executing: ./labyrinth/labyrinth',
+    'ssca2': r'Executing: ./ssca2/ssca2',
+    'txbench': r'Executing: ./txbench/txbench'
+}
 
+
+def parse_blocks(content):
+    """One dict (benchmark, time, commits, aborts, rss) per 'Executing:' block of a known
+    benchmark that has a time line; a block without one (a crash, an interrupted run) is left out.
+
+    Every 'Executing:' line starts a chunk, which ends at the next one (or EOF), whether or not
+    its command is a known benchmark: a block of another program (e.g. txbench, whose 'Time = '
+    line matches genome's and vacation's patterns) must never be absorbed into the preceding
+    benchmark's chunk. Blocks of unknown commands are skipped."""
+    blocks = []
+    starts = [m.start() for m in re.finditer(r'Executing: ', content)]
+    for i, start_idx in enumerate(starts):
+        end_idx = starts[i + 1] if i + 1 < len(starts) else len(content)
+        chunk = content[start_idx:end_idx]
+        benchmark_name = next((name for name, pattern in EXEC_PATTERNS.items()
+                               if re.match(pattern, chunk)), None)
+        if benchmark_name is None:
+            continue
+
+        time_match = re.search(TIME_PATTERNS[benchmark_name], chunk)
+        if not time_match:
+            continue
+
+        commits = 0
+        aborts = 0
+        # Method 1: TM_STATISTICS (Thread ... | commits: ... aborts: ...)
+        thread_stats = re.findall(r'Thread\s+\w+\s*\|\s*commits:\s*(\d+)\s+aborts:\s*(\d+)', chunk)
+        if thread_stats:
+            for c, a in thread_stats:
+                commits += int(c)
+                aborts += int(a)
+        else:
+            # Method 2: TM_STATISTICS3 (committed:..., aborted:...)
+            for c, a in re.findall(r'committed:\s*(\d+),\s*aborted:\s*(\d+)', chunk):
+                commits += int(c)
+                aborts += int(a)
+
+        rss_match = re.search(r'Maximum resident set size \(kbytes\):\s+(\d+)', chunk)
+        blocks.append({'benchmark': benchmark_name, 'time': float(time_match.group(1)),
+                       'commits': commits, 'aborts': aborts,
+                       'rss': int(rss_match.group(1)) if rss_match else 0})
+    return blocks
+
+
+def parse_log_files(log_dir, output_csv='stm_results.csv'):
     results = {}
 
     log_files = glob.glob(os.path.join(log_dir, "*.stm"))
@@ -73,63 +114,9 @@ def parse_log_files(log_dir, output_csv='stm_results.csv'):
             print(f"Error reading {log_file}: {e}")
             continue
         
-        # Every 'Executing:' line starts a chunk, which ends at the next one (or EOF), whether or
-        # not its command is a known benchmark: a block of another program (e.g. txbench, whose
-        # 'Time = ' line matches genome's and vacation's patterns) must never be absorbed into the
-        # preceding benchmark's chunk. Blocks of unknown commands are skipped.
-        starts = [m.start() for m in re.finditer(r'Executing: ', content)]
-
-        for i, start_idx in enumerate(starts):
-            end_idx = starts[i + 1] if i + 1 < len(starts) else len(content)
-            chunk = content[start_idx:end_idx]
-            benchmark_name = next((name for name, pattern in exec_patterns.items()
-                                   if re.match(pattern, chunk)), None)
-            if benchmark_name is None:
-                continue
-            
-            # Extract Time
-            time_match = re.search(time_patterns[benchmark_name], chunk)
-            if not time_match:
-                # Might be an error or interrupted run
-                continue 
-            
-            exe_time = float(time_match.group(1))
-            
-            # Extract Commits/Aborts
-            commits = 0
-            aborts = 0
-            
-            # Method 1: TM_STATISTICS (Thread ... | commits: ... aborts: ...)
-            thread_stats = re.findall(r'Thread\s+\w+\s*\|\s*commits:\s*(\d+)\s+aborts:\s*(\d+)', chunk)
-            
-            if thread_stats:
-                for c, a in thread_stats:
-                    commits += int(c)
-                    aborts += int(a)
-            else:
-                # Method 2: TM_STATISTICS3 (committed:..., aborted:...)
-                global_stats = re.findall(r'committed:\s*(\d+),\s*aborted:\s*(\d+)', chunk)
-                if global_stats:
-                    for c, a in global_stats:
-                        commits += int(c)
-                        aborts += int(a)
-            
-            # Extract RSS
-            rss_match = re.search(r'Maximum resident set size \(kbytes\):\s+(\d+)', chunk)
-            rss = int(rss_match.group(1)) if rss_match else 0
-            
-            # Store result
-            if benchmark_name not in results: results[benchmark_name] = {}
-            if config not in results[benchmark_name]: results[benchmark_name][config] = {}
-            if threads not in results[benchmark_name][config]: results[benchmark_name][config][threads] = []
-            
-            results[benchmark_name][config][threads].append({
-                'time': exe_time,
-                'commits': commits,
-                'commits': commits,
-                'aborts': aborts,
-                'rss': rss
-            })
+        for blk in parse_blocks(content):
+            runs = results.setdefault(blk['benchmark'], {}).setdefault(config, {}).setdefault(threads, [])
+            runs.append({k: blk[k] for k in ('time', 'commits', 'aborts', 'rss')})
 
     # Write CSV
     try:

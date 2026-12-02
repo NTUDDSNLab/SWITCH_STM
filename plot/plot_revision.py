@@ -4,12 +4,19 @@
 Usage:
   plot_revision.py <csv_dir> --fig <name> [<name> ...] [--out DIR] [--host H]
   plot_revision.py <csv_dir> --fig all
+  plot_revision.py <csv_dir> --fig e9_cmax [--suicide-logs DIR] [--reuse-host H]
 
 Figures (PNG + PDF): e1_policies, e3_cdf, e4_timeseries, e5_switch_costs, e6_heatmap,
-e6_ablation, e7_mcats. Tables (CSV + LaTeX): e8_main_table (layout of the paper's Table 2),
-e3_table. Default output directory: <csv_dir>/figures.
+e6_ablation, e7_mcats, e9_cmax (also e9_cmax.csv). Tables (CSV + LaTeX): e8_main_table (layout
+of the paper's Table 2), e3_table. Default output directory: <csv_dir>/figures.
 
-Every figure uses one experiment's runs only, so instrumented and uninstrumented times never
+e9_cmax is the one figure that reuses data of another experiment, because E9cmax runs nothing
+EPYC already has: it divides by the in-phase cmax 1 control, or with --suicide-logs by the
+suicide times of legacy logs DIR/suicide_<threads>.stm (the paper campaign's raw data), and
+marks two E6abl configurations at the top thread count (--reuse-host when E6abl rows of
+several other hosts are in the CSVs).
+
+Every other figure uses one experiment's runs only, so instrumented and uninstrumented times never
 meet: E8 (uninstrumented) is the main table; E1 carries the PSCR counters
 (SWITCH_STM_METRIC_PROFILE, about +3%); E7's runs all carry the throughput sampler. Means
 and medians use complete runs (runs.csv ok=True) and every figure reports the failed runs it
@@ -18,8 +25,11 @@ of its label: e8_main_table lists those blocks in their own row (n_rejected in t
 status: 0 written; 2 a CSV the figure needs is missing or has no rows for it.
 """
 import argparse
+import glob
+import importlib.util
 import math
 import os
+import re
 import sys
 
 import matplotlib
@@ -30,7 +40,7 @@ import pandas as pd  # noqa: E402
 from matplotlib.colors import LinearSegmentedColormap, TwoSlopeNorm  # noqa: E402
 
 FIGURES = ['e8_main_table', 'e1_policies', 'e3_cdf', 'e3_table', 'e4_timeseries', 'e5_switch_costs',
-           'e6_heatmap', 'e6_ablation', 'e7_mcats']
+           'e6_heatmap', 'e6_ablation', 'e7_mcats', 'e9_cmax']
 TABLES = {'e8_main_table', 'e3_table'}
 
 BENCH_ORDER = ['bayes', 'genome', 'intruder', 'kmeans_low', 'kmeans_high', 'labyrinth', 'ssca2',
@@ -38,6 +48,12 @@ BENCH_ORDER = ['bayes', 'genome', 'intruder', 'kmeans_low', 'kmeans_high', 'laby
 POLICY_ORDER = ['rnd', 'seq', 'laf', 'maf', 'rndpc', 'lafpc', 'lafb']
 E1_ORDER = [f'switch_{p}{s}' for p in POLICY_ORDER for s in ('', '_CI')]
 E3_CDF_BENCHES = ['intruder', 'yada', 'vacation_high', 'kmeans_high']
+# E9cmax: the precheck policies with one coroutine (the control: nothing to switch to) and two.
+E9_CONTROL = 'switch_lafpc_CI_cmax1'
+E9_SWEPT = [E9_CONTROL, 'switch_lafpc_CI_cmax2', 'switch_rndpc_CI_cmax2']
+E9_REUSE_EXP = 'E6abl'                     # has these at the profile's thread count already
+E9_REUSE_TAGS = ['switch_laf_CI_cmax1', 'switch_lafpc_CI']
+E9_BARRIER = {'genome', 'ssca2'}           # a thread barrier disables switching (spec §4(g))
 
 # Categorical palette (dataviz reference instance, light mode), fixed order, validated with
 # validate_palette.js: adjacent CVD dE >= 11.8, normal-vision dE >= 20.5. Colour follows the
@@ -113,17 +129,26 @@ def gmean(xs):
 # ---------------------------------------------------------------------------------------
 
 class Data:
-    def __init__(self, csv_dir, host=None, threads=None):
+    def __init__(self, csv_dir, host=None, threads=None, reuse_host=None, suicide_logs=None):
         self.dir, self.host, self.threads, self._c = csv_dir, host, threads, {}
+        self.reuse_host, self.suicide_logs = reuse_host, suicide_logs
 
-    def get(self, name):
-        if name not in self._c:
+    def raw(self, name):
+        """The CSV without the --host and --threads filters."""
+        key = ('raw', name)
+        if key not in self._c:
             path = os.path.join(self.dir, f'{name}.csv')
             if not os.path.isfile(path):
                 raise NoData(f'{path} not found (run tables/parse_revision.py first)')
             df = pd.read_csv(path, keep_default_na=True)
             if 'ok' in df.columns:
                 df['ok'] = df['ok'].astype(str) == 'True'
+            self._c[key] = df
+        return self._c[key]
+
+    def get(self, name):
+        if name not in self._c:
+            df = self.raw(name)
             if self.host is not None and 'host' in df.columns:
                 df = df[df['host'].astype(str) == self.host]
             if self.threads is not None and 'threads' in df.columns:
@@ -735,6 +760,163 @@ def e6_ablation(D, out):
 
 
 # ---------------------------------------------------------------------------------------
+# E9cmax: one extra coroutine or none, over the thread counts
+# ---------------------------------------------------------------------------------------
+
+def legacy_suicide(log_dir):
+    """bench, threads, time_s of every complete block of log_dir/suicide_<threads>.stm: logs as
+    simulation.py writes them (no CONFIG line), read with tables/generate_csv.py's parser."""
+    files = [(int(m.group(1)), p) for p in sorted(glob.glob(os.path.join(log_dir, 'suicide_*.stm')))
+             for m in [re.fullmatch(r'suicide_(\d+)\.stm', os.path.basename(p))] if m]
+    if not files:
+        raise NoData(f'no suicide_<threads>.stm in {log_dir}')
+    # by path: a plain 'import tables' can resolve to PyTables
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'tables',
+                        'generate_csv.py')
+    spec = importlib.util.spec_from_file_location('generate_csv', path)
+    gc = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gc)
+    rows = []
+    for threads, p in files:
+        with open(p, errors='replace') as f:
+            rows += [(b['benchmark'], threads, b['time']) for b in gc.parse_blocks(f.read())]
+    return pd.DataFrame(rows, columns=['bench', 'threads', 'time_s'])
+
+
+def e9_reused(all_runs, host, top, reuse_host=None):
+    """(rows, host): the complete E9_REUSE_EXP runs of E9_REUSE_TAGS at `top` threads, and the
+    host they come from: reuse_host if given, else `host` if it has such rows, else the one other
+    host that has them (a new EPYC instance has a new hostname). No such rows: (empty, '')."""
+    df = all_runs[(all_runs['exp'] == E9_REUSE_EXP) & all_runs['ok'] & (all_runs['threads'] == top)
+                  & all_runs['tag'].isin(E9_REUSE_TAGS)]
+    hosts = sorted(df['host'].astype(str).unique())
+    if reuse_host is not None:
+        if reuse_host not in hosts:
+            raise NoData(f'--reuse-host {reuse_host}: no complete {E9_REUSE_EXP} runs at {top} threads '
+                         f'(hosts that have them: {hosts})')
+        pick = reuse_host
+    elif not hosts:
+        return df, ''
+    elif host in hosts:
+        pick = host
+    elif len(hosts) == 1:
+        pick = hosts[0]
+    else:
+        raise NoData(f'{E9_REUSE_EXP} runs at {top} threads on several hosts {hosts}, none of them '
+                     f'{host}; pass --reuse-host')
+    return df[df['host'].astype(str) == pick], pick
+
+
+def e9_speedups(sweep, reused, baseline):
+    """One row per (tag, bench, threads) of the complete runs in `sweep` and `reused`:
+    speedup = median baseline time / median time, both at that benchmark and thread count
+    (baseline: bench, threads, time_s rows). A point without a baseline is left out. vs_cmax1 is
+    the same ratio against sweep's E9_CONTROL, whatever the baseline: it needs no other data."""
+    key = ['bench', 'threads']
+    base = baseline.groupby(key)['time_s'].median()
+    ctrl = sweep[sweep['tag'] == E9_CONTROL].groupby(key)['time_s'].median()
+    rows = []
+    for is_reused, df in ((False, sweep), (True, reused)):
+        if df.empty:
+            continue
+        for (tag, b, t), g in df.groupby(['tag'] + key, sort=False)['time_s']:
+            if (b, t) not in base.index:
+                continue
+            m = float(g.median())
+            rows.append({'tag': tag, 'bench': b, 'threads': int(t), 'n': len(g), 'median_s': m,
+                         'speedup': float(base[(b, t)]) / m,
+                         'vs_cmax1': float(ctrl[(b, t)]) / m if (b, t) in ctrl.index else float('nan'),
+                         'reused': is_reused})
+    return pd.DataFrame(rows, columns=['tag', 'bench', 'threads', 'n', 'median_s', 'speedup',
+                                       'vs_cmax1', 'reused'])
+
+
+def e9_label(tag, reused):
+    if not reused:
+        return disp(tag)
+    return f"{disp(tag) if '_cmax' in tag else tag + ' (cmax=5)'}, {E9_REUSE_EXP}"
+
+
+def e9_cmax(D, out):
+    runs = D.runs('E9cmax', one_thread_count=False)
+    good = ok_only(runs)
+    counts = sorted(int(t) for t in good['threads'].unique())
+    if len(counts) < 2:
+        raise NoData('e9_cmax needs runs at several thread counts; do not pass --threads')
+    host, top = str(runs['host'].iloc[0]), counts[-1]
+    reused, src = e9_reused(D.raw('runs'), host, top, D.reuse_host)
+    if D.suicide_logs:
+        baseline, denom = legacy_suicide(D.suicide_logs), 'suicide'
+    else:
+        baseline, denom = good[good['tag'] == E9_CONTROL], disp(E9_CONTROL)
+    sp = e9_speedups(good, reused, baseline)
+    if sp.empty:
+        raise NoData(f'e9_cmax: no point has a {denom} time at its benchmark and thread count')
+    dropped = good.groupby(['tag', 'bench', 'threads']).ngroups - int((~sp['reused']).sum())
+
+    benches = order_benches(sp['bench'].unique())
+    swept = [t for t in E9_SWEPT if t in set(sp['tag'])] + \
+        sorted(set(sp[~sp['reused']]['tag']) - set(E9_SWEPT))
+    col = dict(zip(swept, SLOTS))
+    mark = dict(zip(swept, ['o', 's', '^', 'v', 'P', 'X']))
+    ncols = min(5, len(benches))
+    nrows = math.ceil(len(benches) / ncols)
+    fig, axes = plt.subplots(nrows, ncols, figsize=(2.0 * ncols + 0.6, 1.75 * nrows + 0.7), squeeze=False)
+    handles = {}
+    for ax, b in zip(axes.flat, benches):
+        rb = sp[sp['bench'] == b]
+        ax.axhline(1.0, color=INK2, linewidth=0.8)
+        for t in swept:
+            g = rb[(rb['tag'] == t) & ~rb['reused']].sort_values('threads')
+            if not g.empty:
+                handles[e9_label(t, False)], = ax.plot(g['threads'], g['speedup'], color=col[t],
+                                                       marker=mark[t])
+        for t in E9_REUSE_TAGS:
+            g = rb[(rb['tag'] == t) & rb['reused']]
+            if not g.empty:
+                handles[e9_label(t, True)], = ax.plot(g['threads'], g['speedup'], linestyle='none',
+                                                      marker=MARKERS.get(t, 'D'), markersize=5.5,
+                                                      markerfacecolor='white', markeredgecolor=color(t),
+                                                      markeredgewidth=1.2, zorder=3)
+        ax.set_xscale('log', base=2)
+        ax.set_xticks(counts, [str(c) for c in counts])
+        ax.minorticks_off()
+        ax.set_title(b + ('\n(barrier: no switching)' if b in E9_BARRIER else ''))
+    for ax in axes.flat[len(benches):]:
+        ax.set_visible(False)
+    for r in range(nrows):
+        axes[r][0].set_ylabel(f'speedup over\n{denom}')
+    for ax in axes[-1]:
+        ax.set_xlabel('threads')
+    fig.legend(list(handles.values()), list(handles), loc='lower center', bbox_to_anchor=(0.5, 1.0),
+               ncol=min(3, len(handles)))
+    nf = sum(failed_counts(runs).values())
+    text = (f'E9cmax on {host}: medians of complete runs; y = median {denom} time / median time at the '
+            'same benchmark and thread count. cmax=1 has no coroutine to switch to, cmax=2 has one.')
+    if D.suicide_logs:
+        text += (f' Suicide times: legacy logs in {D.suicide_logs} (another campaign: other commit and '
+                 'session), so the level is approximate; the order of the lines does not depend on it.')
+    if src:
+        text += (f' Hollow markers: {E9_REUSE_EXP} runs' + (f' of host {src}' if src != host else '') +
+                 f' at {top} threads, not rerun.')
+    else:
+        text += f' No {E9_REUSE_EXP} runs at {top} threads in the CSVs: no reference markers.'
+    if dropped:
+        text += f' {dropped} points without a {denom} time left out.'
+    if nf:
+        text += f' {nf} failed runs left out.'
+    note(fig, text)
+    fig.tight_layout()
+    paths = save(fig, out, 'e9_cmax')
+    table = sp.assign(_b=sp['bench'].map({b: i for i, b in enumerate(benches)})) \
+        .sort_values(['_b', 'threads', 'reused', 'tag'])
+    path = os.path.join(out, 'e9_cmax.csv')
+    table[['bench', 'threads', 'tag', 'n', 'median_s', 'speedup', 'vs_cmax1', 'reused']] \
+        .to_csv(path, index=False, float_format='%.6g')
+    return paths + [path]
+
+
+# ---------------------------------------------------------------------------------------
 # E7 MCATS
 # ---------------------------------------------------------------------------------------
 
@@ -854,7 +1036,7 @@ def e7_mcats(D, out):
 
 FUNCS = {'e8_main_table': e8_main_table, 'e1_policies': e1_policies, 'e3_cdf': e3_cdf, 'e3_table': e3_table,
          'e4_timeseries': e4_timeseries, 'e5_switch_costs': e5_switch_costs, 'e6_heatmap': e6_heatmap,
-         'e6_ablation': e6_ablation, 'e7_mcats': e7_mcats}
+         'e6_ablation': e6_ablation, 'e7_mcats': e7_mcats, 'e9_cmax': e9_cmax}
 
 
 def main(argv=None):
@@ -864,6 +1046,11 @@ def main(argv=None):
     ap.add_argument('--out', default=None, help='output directory (default <csv_dir>/figures)')
     ap.add_argument('--host', default=None, help='only this host\'s rows')
     ap.add_argument('--threads', type=int, default=None, help='only runs at this thread count')
+    ap.add_argument('--reuse-host', default=None,
+                    help='e9_cmax: take the reused E6abl runs from this host')
+    ap.add_argument('--suicide-logs', default=None, metavar='DIR',
+                    help='e9_cmax: divide by the suicide times of the legacy logs DIR/suicide_<threads>.stm '
+                         '(default: by the in-phase cmax=1 control)')
     args = ap.parse_args(argv)
     names = FIGURES if args.fig == ['all'] else args.fig
     bad = [n for n in names if n not in FUNCS]
@@ -871,7 +1058,7 @@ def main(argv=None):
         ap.error(f'unknown figure(s) {bad}; expected {FIGURES} or all')
     out = args.out or os.path.join(args.csv_dir, 'figures')
     style()
-    D = Data(args.csv_dir, args.host, args.threads)
+    D = Data(args.csv_dir, args.host, args.threads, args.reuse_host, args.suicide_logs)
     rc = 0
     for n in names:
         try:
