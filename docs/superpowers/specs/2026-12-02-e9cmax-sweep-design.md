@@ -4,6 +4,7 @@ Date: 2026-12-02, amended 2026-12-03. Status: approved in conversation, with the
 not rerun configurations that already have EPYC data" and "paper_raw_data holds the earlier EPYC
 data; drop what it makes unnecessary". Amended again on 2026-12-03 after the final review of the
 implementation: the run order (interleaved) and what `all` means for the parser and the plotter.
+Amended on 2026-12-04: the commands to run on EPYC, and `run_epyc.sh --shutdown`.
 
 ## Intent
 
@@ -103,6 +104,83 @@ against cmax 1 comparison does not.
 - A benchmark whose denominator has no time at any thread count keeps its panel, empty and
   saying so; the note counts the points left out and names such benchmarks. A thread count
   without a point is a gap in the line.
+
+## Commands on EPYC
+
+The procedure with its reasons is `docs/revision/EPYC-RUNBOOK.md`: §1 and §2 for a new instance,
+§10 for this phase, §11 for `--shutdown`. These are the commands, in order.
+
+**1. On the analysis machine, before leaving it.** The E9cmax commits are local until pushed:
+
+    git push origin revision/parco-experiments
+
+**2. On the EPYC instance (c6a.48xlarge).** A new instance first needs the clone and the
+toolchain of runbook §1. On one that still has the checkout of the first campaign:
+
+    cd ~/parco/SWITCH_STM
+    git pull --ff-only && git submodule update --init --recursive
+    export PATH=~/parco/toolchain:$PATH               # gcc-12 as cc, gcc and g++ (runbook §1)
+    cc --version | head -1; gcc --version | head -1   # both 12.x
+    git status --short                                # no ' M' line for the three config files
+    python3 -m unittest discover tests/revision       # the last line is OK
+    uptime                                            # the machine must be otherwise idle
+
+**3. Dry run.** It runs nothing:
+
+    scripts/revision/run_epyc.sh --only E9cmax --dry-run | grep -v '^  \[x'
+
+It must say `210 runs x 10 = 2100 executions, 3 configurations (30 rebuilds)`, `interleaved: 10
+rounds`, the three configurations `lafpc(5) ... cmax=1`, `lafpc(5) ... cmax=2` and `rndpc(4) ...
+cmax=2`, and no line that starts with `WARNING`.
+
+**4. Check that a shutdown stops the instance and does not terminate it.** `--shutdown` powers
+the machine off from inside. With the shutdown behavior "stop", the EC2 default, the instance
+keeps its disk; with "terminate" the instance and the results are deleted. In the EC2 console:
+the instance, Actions, Instance settings, Change shutdown behavior. Or, from a machine with AWS
+credentials, with the id that `cat /sys/devices/virtual/dmi/id/board_asset_tag` prints on the
+instance:
+
+    aws ec2 describe-instance-attribute --instance-id <i-...> --attribute instanceInitiatedShutdownBehavior
+
+**5. Run.** About 5 h, allow 7. The instance powers itself off 5 minutes after the phase ends:
+
+    screen -dmS e9 bash -c 'scripts/revision/run_epyc.sh --only E9cmax --shutdown > epyc_e9.log 2>&1'
+    tail -f epyc_e9.log
+
+Stay until the log shows `round 1/10, build 1/30` and the first `run` lines. A phase that is
+refused at the start also ends the campaign, and the power-off follows 5 minutes later: fix the
+cause and start it again (a `--shutdown` run cancels the pending power-off), or keep the machine
+up with `sudo shutdown -c`. Progress later: `grep -c ' run ' epyc_e9.log`, of 2100.
+
+**6. Afterwards.** The instance is stopped. Start it from the console, log in, and look at how
+the phase ended:
+
+    cd ~/parco/SWITCH_STM
+    tail -4 epyc_e9.log
+    python3 -c "import json;print(json.load(open('results/revision/E9cmax/$(hostname)/summary.json'))['totals'])"
+
+With a `shortfall` above 0 (failed runs, or an interrupted phase), fill it, again with a
+power-off at the end, and come back to this step:
+
+    export PATH=~/parco/toolchain:$PATH
+    screen -dmS e9 bash -c 'scripts/revision/run_epyc.sh --only E9cmax --resume --shutdown > epyc_e9_resume.log 2>&1'
+
+With a shortfall of 0, pack the results, and stop the instance from the console once step 7 has
+copied them:
+
+    tar czf parco-e9.tgz results/revision/E9cmax/$(hostname) epyc_e9*.log
+
+**7. On the analysis machine**, which has `paper_raw_data/` and `parco-epyc-results.tgz`:
+
+    scp epyc:~/parco/SWITCH_STM/parco-e9.tgz . && tar xzf parco-e9.tgz
+    tar xzf parco-epyc-results.tgz        # once: the first campaign's E6abl, for the reference markers
+    python3 tables/parse_revision.py results/revision --exp E9cmax E6abl --out results/revision/_csv/e9
+    python3 plot/plot_revision.py results/revision/_csv/e9 --fig e9_cmax \
+        --suicide-logs paper_raw_data/raw_data/ec2_c6a.48xlarge
+
+The figure and its table are `results/revision/_csv/e9/figures/e9_cmax.{png,pdf,csv}`. The
+answer to the question of this document is the column `vs_cmax1` of the two cmax 2
+configurations in `e9_cmax.csv`.
 
 ## Left to the builder
 

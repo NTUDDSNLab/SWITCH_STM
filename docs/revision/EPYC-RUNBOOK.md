@@ -207,7 +207,8 @@ when the script exits, so afterwards `screen -ls` no longer lists it; the last l
 
 The phase order is E8 E1 E7 E3 E4 E2 E5 E6abl E6m4 E6m6 E9cmax. E8, the main table with
 `experiments.NEW_DEFAULT`, runs first. E9cmax was added after the first campaign; to run it
-alone, see §10. To follow progress inside a phase:
+alone, see §10. With `--shutdown` the instance powers itself off when the campaign ends, so
+that it does not bill while idle; read §11 before using it. To follow progress inside a phase:
 
     tail -3 results/revision/E1/$(hostname)/runs.jsonl
     python3 -c "import json;print(json.load(open('results/revision/E1/$(hostname)/summary.json'))['totals'])"
@@ -400,8 +401,12 @@ only the second coroutine. Design: `docs/superpowers/specs/2026-12-02-e9cmax-swe
 On a new instance, do §1 (clone at the commit that has E9cmax, toolchain on `PATH`) and §2
 (pre-flight) first. §3, the calibration, is for E7 only and is not needed. Then:
 
-    screen -dmS e9 bash -c 'scripts/revision/run_epyc.sh --only E9cmax > epyc_e9.log 2>&1'
+    screen -dmS e9 bash -c 'scripts/revision/run_epyc.sh --only E9cmax --shutdown > epyc_e9.log 2>&1'
+    tail -f epyc_e9.log                    # stay until the first build and runs show
     grep -c ' run ' epyc_e9.log            # executions started so far, of 2100
+
+`--shutdown` powers the instance off 5 minutes after the phase ends; check §11 first (the
+instance's shutdown behavior must be "stop"). Leave the option out to keep the machine up.
 
 - 210 runs × 10 repetitions = 2100 executions, in 10 rounds. A round builds the three
   configurations in turn and runs one repetition of each, so that they alternate: the result is
@@ -417,16 +422,21 @@ On a new instance, do §1 (clone at the commit that has E9cmax, toolchain on `PA
 - After an interruption, or to fill failed runs, resume into another log file (`>` would empty
   the first one):
 
-      screen -dmS e9 bash -c 'scripts/revision/run_epyc.sh --only E9cmax --resume > epyc_e9_resume.log 2>&1'
+      screen -dmS e9 bash -c 'scripts/revision/run_epyc.sh --only E9cmax --resume --shutdown > epyc_e9_resume.log 2>&1'
 
   A resume continues round by round and builds only what still has runs to do.
 - If the machine has to be given back early, an interrupted phase is still usable: after k full
   rounds every point has k repetitions of each configuration. The parser reports the shortfall
   as `complete` FAILs; the figure and `vs_cmax1` use the runs that are there.
 
-**Copy the results back before the instance is stopped.** On EPYC:
+**Copy the results back before the instance is terminated.** After a `--shutdown` run the
+instance is stopped: start it again from the console first (§11). On EPYC:
 
+    tail -4 epyc_e9.log
+    python3 -c "import json;print(json.load(open('results/revision/E9cmax/$(hostname)/summary.json'))['totals'])"
     tar czf parco-e9.tgz results/revision/E9cmax/$(hostname) epyc_e9*.log
+
+With a `shortfall` above 0, resume first (above).
 
 On the analysis machine, from the SwitchSTM checkout:
 
@@ -472,3 +482,51 @@ differ from the first revision campaign's suicide (E8 and E6abl) by -21% to -30%
 benchmarks are within 10%, bayes within 24%. A speedup over suicide in this figure carries that
 error. The comparison between the lines does not: every point of a panel at one thread count is
 divided by the same number.
+
+## 11. Powering the instance off after a campaign (`--shutdown`)
+
+An idle c6a.48xlarge bills as much as a busy one. With `--shutdown`, `run_epyc.sh` schedules a
+power-off 5 minutes after the campaign ends:
+
+    screen -dmS parco bash -c 'scripts/revision/run_epyc.sh --shutdown > epyc.log 2>&1'
+    screen -dmS parco bash -c 'scripts/revision/run_epyc.sh --resume --only E3,E4 --shutdown > epyc_resume.log 2>&1'
+
+**Before the first use, check the instance's shutdown behavior.** The power-off comes from inside
+the instance (`sudo -n shutdown -h +5`), and what EC2 does then is a setting of the instance:
+
+- "stop", the default of an instance with an EBS root volume: the instance stops and keeps its
+  disk. Compute billing ends, the volume is still billed. This is what `--shutdown` is for.
+- "terminate": the instance is deleted, and with the usual root volume setting so is the disk
+  with every result on it. Termination protection does not prevent this.
+
+To see or change it: EC2 console, the instance, Actions, Instance settings, Change shutdown
+behavior. Or from a machine with AWS credentials:
+
+    cat /sys/devices/virtual/dmi/id/board_asset_tag        # on the instance: its id
+    aws ec2 describe-instance-attribute --instance-id <i-...> --attribute instanceInitiatedShutdownBehavior
+
+On a Spot instance check separately what a shutdown does before relying on it: only a
+"persistent" Spot request can be stopped at all.
+
+**What the option does.**
+
+- It powers off whatever the outcome of the campaign: all phases complete, phases with failed
+  runs (exit 3), a phase that was refused or aborted (exit 2 or 4). In every case the machine
+  would otherwise idle. `epyc.log` ends with the outcome and `--shutdown: campaign ended (exit
+  N); instance i-... powers off in 5 minutes`.
+- So a phase refused in the first seconds (results already there without `--resume`, a modified
+  checkout, the wrong compiler) also leads to a power-off 5 minutes later. Watch the log until
+  the first runs show. To keep the machine up: `sudo shutdown -c`. Starting the campaign again
+  with `--shutdown` cancels the pending power-off by itself; starting it again without the
+  option does not.
+- It does not power off after a signal (Ctrl-C in the screen session, `kill`): whoever
+  interrupted the campaign is there. Nor with `--dry-run`.
+- It is refused at the start, before anything runs, on a machine that is not an EC2 instance
+  (the workstation), and where `sudo` asks for a password. A second `run_epyc.sh --shutdown`
+  that is refused because a campaign already holds the lock leaves that campaign alone.
+
+**Afterwards.** Start the instance from the console to get the results (§7, §10) or to resume
+(§6). Its private address, and with it the hostname and the name of the results directories,
+stays the same over a stop and start; the public address changes unless it is an Elastic IP.
+The disk of a stopped instance is still billed, so terminate the instance once the results are
+copied and checked.

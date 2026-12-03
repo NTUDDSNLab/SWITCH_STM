@@ -762,6 +762,162 @@ class RunEpycOptionsTest(unittest.TestCase):
             shutil.rmtree(top)
 
 
+class RunEpycShutdownTest(unittest.TestCase):
+    """run_epyc.sh --shutdown: power the EC2 instance off when the campaign ends, so that it does
+    not idle. The script runs here with a stub rev_run.py and a stub `sudo` first in PATH that
+    only records its arguments: nothing in these tests can shut a machine down."""
+
+    REV_RUN_STUB = ('import os, sys, time\n'
+                    'print("ARGS " + " ".join(sys.argv[1:]), flush=True)\n'
+                    'if "--estimate" in sys.argv or "--dry-run" in sys.argv:\n'
+                    '    sys.exit(0)\n'
+                    'time.sleep(float(os.environ.get("STUB_SLEEP", "0")))\n'
+                    'sys.exit(int(os.environ.get("STUB_RC", "0")))\n')
+    SUDO_STUB = '#!/bin/sh\necho "$*" >> "$SUDO_LOG"\nexit "${SUDO_RC:-0}"\n'
+
+    def setUp(self):
+        self.top = tempfile.mkdtemp()
+        rev = os.path.join(self.top, 'scripts', 'revision')
+        os.makedirs(rev)
+        for f in ('run_epyc.sh', 'runlock.py'):
+            shutil.copy(os.path.join(ROOT, 'scripts', 'revision', f), rev)
+        with open(os.path.join(rev, 'rev_run.py'), 'w') as f:
+            f.write(self.REV_RUN_STUB)
+        self.script = os.path.join(rev, 'run_epyc.sh')
+        self.bin = os.path.join(self.top, 'bin')
+        os.makedirs(self.bin)
+        self.sudo = os.path.join(self.bin, 'sudo')
+        with open(self.sudo, 'w') as f:
+            f.write(self.SUDO_STUB)
+        os.chmod(self.sudo, 0o755)
+        self.sudo_log = os.path.join(self.top, 'sudo.log')
+        self.tag = os.path.join(self.top, 'board_asset_tag')     # as on an EC2 Nitro instance
+        with open(self.tag, 'w') as f:
+            f.write('i-0af01c0123456789a\n')
+
+    def tearDown(self):
+        shutil.rmtree(self.top)
+
+    def env(self, **kw):
+        env = dict(os.environ, PATH=self.bin + os.pathsep + os.environ['PATH'],
+                   SUDO_LOG=self.sudo_log, REV_ASSET_TAG_FILE=self.tag, **kw)
+        self.assertEqual(shutil.which('sudo', path=env['PATH']), self.sudo)   # never the real one
+        return env
+
+    def run_epyc(self, *args, **env):
+        return subprocess.run(['bash', self.script, '--only', 'E1,E6m4', *args],
+                              capture_output=True, text=True, env=self.env(**env))
+
+    def start(self, *args, **env):
+        """Start a campaign whose phase sleeps; return it once the phase is running."""
+        p = subprocess.Popen(['bash', self.script, '--only', 'E1', *args], stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True, env=self.env(STUB_SLEEP='60', **env))
+        seen = []
+        for line in p.stdout:
+            seen.append(line)
+            if line.startswith('ARGS E1 ') and '--estimate' not in line:
+                return p, seen
+        p.wait()
+        self.fail('the phase never started: ' + ''.join(seen) + p.stderr.read())
+
+    def stop(self, p):
+        p.terminate()
+        out, err = p.communicate(timeout=30)
+        return out + err
+
+    def sudo_calls(self):
+        if not os.path.exists(self.sudo_log):
+            return []
+        with open(self.sudo_log) as f:
+            return f.read().splitlines()
+
+    def power_offs(self):
+        return [c for c in self.sudo_calls() if 'shutdown -h' in c]
+
+    @staticmethod
+    def phases(p):
+        return [l.split()[1] for l in p.stdout.splitlines()
+                if l.startswith('ARGS ') and '--estimate' not in l]
+
+    def test_powers_off_five_minutes_after_the_campaign(self):
+        p = self.run_epyc('--shutdown')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(self.phases(p), ['E1', 'E6m4'])
+        calls = self.sudo_calls()
+        # sudo is checked before anything runs; a power-off pending from an earlier campaign is
+        # cancelled; the power-off comes last
+        self.assertEqual(calls[:2], ['-n true', '-n shutdown -c'])
+        self.assertRegex(calls[2], r'^-n shutdown -h \+5 ')
+        self.assertEqual(len(calls), 3)
+        self.assertLess(p.stdout.index('all phases done'), p.stdout.index('powers off in 5 minutes'))
+        self.assertIn('sudo shutdown -c', p.stdout)                   # how to keep it up
+        self.assertNotIn('--shutdown', ' '.join(l for l in p.stdout.splitlines() if l.startswith('ARGS ')))
+
+    def test_powers_off_whatever_the_outcome_and_keeps_the_exit_code(self):
+        for rc, ran in ((3, ['E1', 'E6m4']), (4, ['E1']), (2, ['E1'])):   # failed runs; aborted; refused
+            with self.subTest(rc=rc):
+                if os.path.exists(self.sudo_log):
+                    os.remove(self.sudo_log)
+                p = self.run_epyc('--shutdown', STUB_RC=str(rc))
+                self.assertEqual(p.returncode, rc, p.stdout + p.stderr)
+                self.assertEqual(self.phases(p), ran)
+                self.assertEqual(len(self.power_offs()), 1, self.sudo_calls())
+
+    def test_stays_up_without_the_flag(self):
+        p = self.run_epyc()
+        self.assertEqual((p.returncode, self.sudo_calls()), (0, []), p.stdout + p.stderr)
+
+    def test_dry_run_never_powers_off(self):
+        p = self.run_epyc('--dry-run', '--shutdown')
+        self.assertEqual((p.returncode, self.sudo_calls()), (0, []), p.stdout + p.stderr)
+        self.assertIn('--shutdown: ignored with --dry-run', p.stdout)
+
+    def test_refused_on_a_machine_that_is_not_an_ec2_instance(self):
+        for content in ('Default string\n', 'i-\n', '', None):   # a workstation; ...; no such file
+            with self.subTest(content=content):
+                if os.path.exists(self.tag):
+                    os.remove(self.tag)
+                if content is not None:
+                    with open(self.tag, 'w') as f:
+                        f.write(content)
+                p = self.run_epyc('--shutdown')
+                self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+                self.assertIn('not an EC2 instance', p.stderr)
+                self.assertEqual((self.phases(p), self.sudo_calls()), ([], []))
+
+    def test_refused_at_the_start_when_sudo_needs_a_password(self):
+        # found out before the campaign, not five hours later when the power-off fails
+        p = self.run_epyc('--shutdown', SUDO_RC='1')
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertIn('sudo', p.stderr)
+        self.assertEqual((self.phases(p), self.sudo_calls()), ([], ['-n true']))
+
+    def test_stays_up_after_a_signal(self):
+        # someone stopped the campaign by hand: they are there, and the machine is theirs
+        p, _ = self.start('--shutdown')
+        text = self.stop(p)
+        self.assertEqual(p.returncode, 130, text)
+        self.assertEqual(self.power_offs(), [])
+        self.assertIn('stays up', text)
+
+    def test_a_refused_second_campaign_does_not_power_off_under_the_first(self):
+        first, _ = self.start()                       # holds the lock
+        try:
+            p = self.run_epyc('--shutdown')
+            self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+            self.assertEqual(self.phases(p), [])
+            self.assertEqual(self.sudo_calls(), ['-n true'])      # no power-off, and no cancel
+        finally:
+            self.stop(first)
+
+    def test_help_describes_the_option(self):
+        p = subprocess.run(['bash', self.script, '--help'], capture_output=True, text=True, env=self.env())
+        self.assertEqual(p.returncode, 0)
+        self.assertIn('--shutdown', p.stdout)
+        self.assertIn('terminate', p.stdout)          # the warning about the shutdown behavior
+        self.assertNotIn('set -u', p.stdout)
+
+
 LSCPU_HYBRID = """CPU CORE    MAXMHZ
   0    0 5500.0000
   1    0 5500.0000
