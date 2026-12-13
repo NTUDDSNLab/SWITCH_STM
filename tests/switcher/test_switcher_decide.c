@@ -1,5 +1,5 @@
 /*
- * Unit tests for the switch policies 4-6 (rndpc, lafpc, lafb).
+ * Unit tests for the switch policies 4-8 (rndpc, lafpc, lafb, lafpcw, lafpcn).
  *
  * Compiled once per (policy, cmax) with -DSCHEDULE_POLICY=<n> -DMAX_COR_PER_THREAD=<m>
  * (see Makefile). Decisions go through the real switcher_decide() / switcher_note_decision()
@@ -14,6 +14,13 @@
 #endif
 
 static int failures = 0;
+
+/* rand() is wrapped (-Wl,--wrap=rand): a decision's rand() calls are its random waits.
+ * Only lafpcw (7) waits inside the decision, and only when every candidate conflicts. */
+static unsigned long rand_calls = 0;
+int __real_rand(void);
+int __wrap_rand(void) { rand_calls++; return __real_rand(); }
+#define WAITS_ON_ALL_CONFLICT (SCHEDULE_POLICY == 7 ? 1UL : 0UL)
 
 #define CHECK(name, cond, ...)                                    \
     do {                                                          \
@@ -35,7 +42,7 @@ __attribute__((unused)) static void set_all(coroutine_array_t *ca, const int *ab
         stub_set(ca, i, aborts ? aborts[i] : 0, 0, conflict ? conflict[i] : 0);
 }
 
-#if (SCHEDULE_POLICY == 5 || SCHEDULE_POLICY == 6) && MAX_COR_PER_THREAD == 5
+#if SCHEDULE_POLICY >= 5 && MAX_COR_PER_THREAD == 5
 static void lafpc_picks_min_nonconflicting(void)
 {
     const char *n = "lafpc_picks_min_nonconflicting";
@@ -76,6 +83,81 @@ static void lafpc_skips_ended(void)
     OK(n);
 }
 #endif /* lafpc tests */
+
+#if (SCHEDULE_POLICY == 5 || SCHEDULE_POLICY >= 7) && MAX_COR_PER_THREAD == 5
+static void wait_only_when_all_conflict(void)
+{
+    const char *n = "wait_only_when_all_conflict";
+    coroutine_array_t *ca = stub_make_array(5);
+    int aborts[5] = {3, 1, 2, 0, 5}, some[5] = {1, 1, 0, 1, 1}, all[5] = {1, 1, 1, 1, 1};
+    switch_numThread = 16;
+    set_all(ca, aborts, some);
+    unsigned long r0 = rand_calls;
+    int d1 = switcher_decide(ca, 0);
+    unsigned long r1 = rand_calls;
+    set_all(ca, aborts, all);
+    int d2 = switcher_decide(ca, 0);
+    unsigned long r2 = rand_calls;
+    stub_free_array(ca);
+    CHECK(n, d1 == 2 && r1 == r0, "one free candidate: chose %d (expected 2), %lu waits (expected 0)", d1, r1 - r0);
+    CHECK(n, d2 == 3 && r2 - r1 == WAITS_ON_ALL_CONFLICT,
+          "all conflict: chose %d (expected 3), %lu waits (expected %lu)", d2, r2 - r1, WAITS_ON_ALL_CONFLICT);
+    OK(n);
+}
+
+static void wait_single_live_conflicting(void)
+{
+    const char *n = "wait_single_live_conflicting";
+    coroutine_array_t *ca = stub_make_array(5);
+    switch_numThread = 16;
+    for (int i = 0; i < 5; i++)
+        stub_set(ca, i, 0, i != 2, i == 2); /* only index 2 is live, and it conflicts */
+    unsigned long r0 = rand_calls;
+    int d = switcher_decide(ca, 2);
+    unsigned long r1 = rand_calls;
+    stub_free_array(ca);
+    CHECK(n, d == 2 && r1 - r0 == WAITS_ON_ALL_CONFLICT,
+          "chose %d (expected 2), %lu waits (expected %lu)", d, r1 - r0, WAITS_ON_ALL_CONFLICT);
+    OK(n);
+}
+
+static void no_live_no_wait(void)
+{
+    const char *n = "no_live_no_wait";
+    coroutine_array_t *ca = stub_make_array(0);
+    switch_numThread = 16;
+    unsigned long r0 = rand_calls;
+    int d = switcher_decide(ca, 1);
+    unsigned long r1 = rand_calls;
+    stub_free_array(ca);
+    CHECK(n, d == 1 && r1 == r0, "chose %d (expected cur 1), %lu waits (expected 0)", d, r1 - r0);
+    OK(n);
+}
+#endif /* wait tests, cmax 5 */
+
+#if SCHEDULE_POLICY == 7 && MAX_COR_PER_THREAD == 2
+/* The cmax the wait experiment runs at: two candidates. */
+static void wait_cmax2(void)
+{
+    const char *n = "wait_cmax2";
+    coroutine_array_t *ca = stub_make_array(2);
+    int aborts[2] = {4, 1}, c10[2] = {1, 0}, c01[2] = {0, 1}, c11[2] = {1, 1};
+    switch_numThread = 16;
+    unsigned long r0 = rand_calls;
+    set_all(ca, aborts, c10);
+    int d1 = switcher_decide(ca, 0);
+    set_all(ca, aborts, c01);
+    int d2 = switcher_decide(ca, 0); /* skips the less aborted one, which conflicts */
+    unsigned long r1 = rand_calls;
+    set_all(ca, aborts, c11);
+    int d3 = switcher_decide(ca, 0); /* waits once, then the less aborted one */
+    unsigned long r2 = rand_calls;
+    stub_free_array(ca);
+    CHECK(n, d1 == 1 && d2 == 0 && r1 == r0, "chose %d, %d (expected 1, 0), %lu waits (expected 0)", d1, d2, r1 - r0);
+    CHECK(n, d3 == 1 && r2 - r1 == 1, "all conflict: chose %d (expected 1), %lu waits (expected 1)", d3, r2 - r1);
+    OK(n);
+}
+#endif /* wait test, cmax 2 */
 
 #if SCHEDULE_POLICY == 4 && MAX_COR_PER_THREAD == 5
 static void rndpc_never_current_never_ended(void)
@@ -184,11 +266,21 @@ static void lafb_cmax1(void)
 int main(void)
 {
     int ran = 0;
-#if (SCHEDULE_POLICY == 5 || SCHEDULE_POLICY == 6) && MAX_COR_PER_THREAD == 5
+#if SCHEDULE_POLICY >= 5 && MAX_COR_PER_THREAD == 5
     lafpc_picks_min_nonconflicting();
     lafpc_all_conflict_falls_back_to_min();
     lafpc_skips_ended();
     ran += 3;
+#endif
+#if (SCHEDULE_POLICY == 5 || SCHEDULE_POLICY >= 7) && MAX_COR_PER_THREAD == 5
+    wait_only_when_all_conflict();
+    wait_single_live_conflicting();
+    no_live_no_wait();
+    ran += 3;
+#endif
+#if SCHEDULE_POLICY == 7 && MAX_COR_PER_THREAD == 2
+    wait_cmax2();
+    ran += 1;
 #endif
 #if SCHEDULE_POLICY == 4 && MAX_COR_PER_THREAD == 5
     rndpc_never_current_never_ended();

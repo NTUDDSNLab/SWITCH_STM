@@ -9,6 +9,13 @@
 #include "aco.h"
 #include "thread.h"
 
+/* Policies 7 (lafpcw) and 8 (lafpcn) drop switcher_run's unconditional random wait: lafpcw
+ * waits inside its decision, only when every candidate conflicts (switch_policy.c); lafpcn
+ * never waits. */
+#if SCHEDULE_POLICY >= 7 && !defined(SWITCH_NO_RND_WAIT)
+# define SWITCH_NO_RND_WAIT
+#endif
+
 extern __thread struct coroutine * cur_cor;
 extern __thread struct coroutine_array * cor_array;
 extern long switch_numThread;
@@ -50,7 +57,7 @@ static inline void
 switcher_init(coroutine_array_t** ca, void (*funcPtr)(void))
 {
 #if SCHEDULE_POLICY >= 4
-      /* Policies 4-6 decide inside libstm (switch_policy.c) on this same array:
+      /* Policies 4-8 decide inside libstm (switch_policy.c) on this same array:
        * the caller (e.g. STAMP's thread.c) must use libstm's coroutine_t layout. */
       if (sizeof(coroutine_t) != coroutine_t_size()) {
          fprintf(stderr, "SwitchSTM: coroutine_t layout mismatch (caller %zu bytes, libstm %zu bytes)\n",
@@ -141,7 +148,7 @@ switcher_decide(coroutine_array_t* ca, int cur_decision)
 
          break;
 #if SCHEDULE_POLICY >= 4
-      case 4: case 5: case 6: return coroutine_policy_decide(ca, cur_decision);
+      case 4: case 5: case 6: case 7: case 8: return coroutine_policy_decide(ca, cur_decision);
 #endif /* SCHEDULE_POLICY >= 4 */
    }
    return decision;
@@ -169,7 +176,9 @@ switcher_run(coroutine_array_t** ca)
    #endif /* SWITCH_STM_TIME_PROFILE */
    //Initialize a counter to count how many cor is done
    int finished_cor_counter = 0;
+#ifndef SWITCH_NO_RND_WAIT /* ablation: build with DEFINES=-DSWITCH_NO_RND_WAIT to drop the random wait */
    volatile unsigned int rnd_wait;
+#endif /* !SWITCH_NO_RND_WAIT */
    //Pick a coroutine 
    cur_cor = coroutine_array_get(*ca, 0);
 
@@ -205,10 +214,12 @@ switcher_run(coroutine_array_t** ca)
          break;
       }
       else{
+#ifndef SWITCH_NO_RND_WAIT
          rnd_wait = rand() % switch_numThread;
          for(int i = 0; i < rnd_wait;i++){
             // do noting but wait
          }
+#endif /* !SWITCH_NO_RND_WAIT */
          /* if rnd <= wait_count means high serialization affinity */
          if (thread_barrier_exist == false){
          #ifdef CONTENTION_INTENSITY

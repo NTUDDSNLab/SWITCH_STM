@@ -15,7 +15,8 @@
 # endif /* SWITCH_BYPASS_LIMIT */
 #endif /* SWITCH_STM */
 
-/* Scheduling Policy 0: randomo select, 1: sequence 2: less abort first 3: most abort first*/
+/* Scheduling Policy 0: randomo select, 1: sequence 2: less abort first 3: most abort first
+ * 4: rndpc 5: lafpc 6: lafb 7: lafpcw 8: lafpcn (switch_policy.c) */
 #ifndef SCHEDULE_POLICY
 # define SCHEDULE_POLICY                    3
 #endif /* SCHEDULE_POLICY */

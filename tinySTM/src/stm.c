@@ -565,7 +565,7 @@ void switch_worker(void){
 
 #if defined(SWITCH_STM) && SCHEDULE_POLICY >= 4
 /*
- * Switcher-side conflict precheck of a pending coroutine's transaction (policies 4-6):
+ * Switcher-side conflict precheck of a pending coroutine's transaction (policies >= 4):
  * 1 iff an entry of its predicted read or write set is write-locked. The pending
  * coroutine is suspended in stm_rollback and owns no locks, so the owner is another
  * thread. A transaction that has not aborted yet has empty predicted sets.

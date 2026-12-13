@@ -72,7 +72,8 @@ void coroutine_note_decision(coroutine_array_t* ca, int chosen);
  * Defined in stm.c, which sees struct stm_tx. */
 int stm_tx_predicted_conflict(struct stm_tx *tx);
 
-/* Decision of policies 4 (rndpc), 5 (lafpc), 6 (lafb); switch_policy.c, inside libstm. */
+/* Decision of policies 4 (rndpc), 5 (lafpc), 6 (lafb), 7 (lafpcw), 8 (lafpcn);
+ * switch_policy.c, inside libstm. */
 int coroutine_policy_decide(coroutine_array_t* ca, int cur);
 
 /* sizeof(coroutine_t) as compiled into libstm (layout guard in switcher_init). */
