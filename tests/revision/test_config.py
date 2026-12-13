@@ -112,8 +112,14 @@ class ConfigTest(unittest.TestCase):
         self.assertFalse(active(stm, r'CFLAGS\s*\+=\s*-DSWITCH_STM_DEBUG_STATS'))
 
     def test_new_policy_ids(self):
-        self.assertEqual({k: sf.SCHEDULE_POLICY_MAP[k] for k in ('rndpc', 'lafpc', 'lafb')},
-                         {'rndpc': 4, 'lafpc': 5, 'lafb': 6})
+        self.assertEqual({k: sf.SCHEDULE_POLICY_MAP[k] for k in ('rndpc', 'lafpc', 'lafb', 'lafpcw', 'lafpcn')},
+                         {'rndpc': 4, 'lafpc': 5, 'lafb': 6, 'lafpcw': 7, 'lafpcn': 8})
+        self.assertEqual(revlib.POLICY_IDS, sf.SCHEDULE_POLICY_MAP)
+
+    def test_expected_config_wait_policies(self):
+        self.assertEqual(revlib.expected_config('switch_lafpcw_CI', 5, [])['POLICY'], '7')
+        self.assertEqual(revlib.expected_config('switch_lafpcn_CI', 5, [])['POLICY'], '8')
+        self.assertTrue(revlib.expected_stamp_flags('switch_lafpcn_CI', [])['EPOCH_GC'])
 
     def test_stamp_epoch_gc_toggle(self):
         pat = r'CFLAGS\s*\+=\s*-DEPOCH_GC'

@@ -110,7 +110,9 @@ class SimulationLogNameTest(unittest.TestCase):
     def test_label_list(self):
         self.assertIn('suicide', self.labels)
         self.assertIn('switch_lafb_CI_TP', self.labels)
-        self.assertEqual(len(self.labels), 4 + 13 + 12)       # baselines, rnd/seq/laf/maf, new
+        self.assertIn('switch_lafpcw_CI', self.labels)
+        self.assertIn('switch_lafpcn_CI_TP', self.labels)
+        self.assertEqual(len(self.labels), 4 + 13 + 20)       # baselines, rnd/seq/laf/maf, new
 
     def test_old_labels_unchanged_without_modifiers(self):
         for label in self.labels:

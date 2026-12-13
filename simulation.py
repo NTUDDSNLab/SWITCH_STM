@@ -66,8 +66,8 @@ parser.add_argument('-switch_maf', action='store_true', help='[Configuration] Ru
 parser.add_argument('-switch_maf_CI', action='store_true', help='[Configuration] Run switch_maf_CI simulation')
 parser.add_argument('-switch_maf_CI_TP', action='store_true', help='[Configuration] Run switch_maf_CI_TP simulation')
 parser.add_argument('-switch_maf_TP', action='store_true', help='[Configuration] Run switch_maf_TP simulation')
-# New policies with a switcher-side conflict precheck (IDs 4-6, tinySTM/src/switch_policy.c)
-NEW_SWITCH_POLICIES = ['rndpc', 'lafpc', 'lafb']
+# New policies with a switcher-side conflict precheck (IDs 4-8, tinySTM/src/switch_policy.c)
+NEW_SWITCH_POLICIES = ['rndpc', 'lafpc', 'lafb', 'lafpcw', 'lafpcn']
 NEW_SWITCH_SUFFIXES = {'': (False, False), '_CI': (True, False), '_TP': (False, True), '_CI_TP': (True, True)}  # suffix: (CI, TP)
 for _p in NEW_SWITCH_POLICIES:
     for _suf in NEW_SWITCH_SUFFIXES:

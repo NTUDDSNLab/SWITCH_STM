@@ -8,7 +8,8 @@ import sys
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-POLICY_IDS = {'rnd': 0, 'seq': 1, 'laf': 2, 'maf': 3, 'rndpc': 4, 'lafpc': 5, 'lafb': 6}
+POLICY_IDS = {'rnd': 0, 'seq': 1, 'laf': 2, 'maf': 3, 'rndpc': 4, 'lafpc': 5, 'lafb': 6,
+              'lafpcw': 7, 'lafpcn': 8}
 CONFIG_KEYS = ['SWITCH_STM', 'POLICY', 'CMAX', 'CI', 'CM', 'POLKA', 'SHRINK', 'ATS',
                'DESIGN', 'LAT', 'TS', 'SWDBG', 'TP', 'MP']
 EXTRA_KEYS = {'STM_LATENCY_PROFILE': 'LAT', 'STM_THROUGHPUT_SAMPLE': 'TS',

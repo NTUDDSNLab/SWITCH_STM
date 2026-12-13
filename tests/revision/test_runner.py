@@ -50,6 +50,10 @@ class RegistryTest(unittest.TestCase):
         self.assertTrue(all(r.cmax == 5 for r in epyc))
         self.assertEqual(len({r.config_key for r in epyc}), 14)
 
+    def test_e1_keeps_the_seven_policies(self):
+        # lafpcw / lafpcn (7, 8) came after the campaign: E1 stays the registered 140 runs
+        self.assertEqual(ex.POLICIES, POLICIES)
+
     def test_e1_labels(self):
         want = {f'switch_{p}' for p in POLICIES} | {f'switch_{p}_CI' for p in POLICIES}
         self.assertEqual(labels(ex.build('E1', 'epyc')), want)

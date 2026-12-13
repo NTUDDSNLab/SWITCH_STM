@@ -76,7 +76,10 @@ SWDBG = 'SWITCH_STM_DEBUG_STATS'
 MP = 'SWITCH_STM_METRIC_PROFILE'   # PSCR counters only (no TIME_PROFILE timing), R20/R23
 
 STAMP10 = list(sf.DEFAULT_BENCHMARKS)
-POLICIES = sorted(sf.SCHEDULE_POLICY_MAP, key=sf.SCHEDULE_POLICY_MAP.get)   # rnd ... lafb
+# E1's registered set, rnd ... lafb: the collected results are these seven. Policies added later
+# (lafpcw 7, lafpcn 8) are not part of E1.
+POLICIES = [p for p in sorted(sf.SCHEDULE_POLICY_MAP, key=sf.SCHEDULE_POLICY_MAP.get)
+            if sf.SCHEDULE_POLICY_MAP[p] <= 6]
 BASELINES = ['suicide', 'polka', 'shrink', 'ats']
 
 E2_POLICIES = ['rnd', 'laf', 'maf', 'rndpc', 'lafpc', 'lafb']

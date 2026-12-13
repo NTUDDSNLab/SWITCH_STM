@@ -226,6 +226,8 @@ SCHEDULE_POLICY_MAP = {
     'rndpc': 4,  # random, switcher-side conflict precheck (switch_policy.c)
     'lafpc': 5,  # less abort first, switcher-side conflict precheck
     'lafb': 6,   # lafpc with bounded bypass (SWITCH_BYPASS_LIMIT)
+    'lafpcw': 7,  # lafpc, random wait only when every candidate conflicts
+    'lafpcn': 8,  # lafpc, no random wait (the control of lafpcw)
 }
 
 def set_schedule_policy(policy_id, param_path='tinySTM/include/param.h'):
@@ -630,7 +632,7 @@ def simulate_switch_stm(simulation_times=1, threads_list=[16], schedule_policy='
         switch_log_name = 'switch_maf'
     elif (schedule_policy == 'maf' and CI == True):
         switch_log_name = 'switch_maf_CI'
-    elif schedule_policy in ('rndpc', 'lafpc', 'lafb'):
+    elif schedule_policy in ('rndpc', 'lafpc', 'lafb', 'lafpcw', 'lafpcn'):
         switch_log_name = f'switch_{schedule_policy}' + ('_CI' if CI else '')
     else:
         switch_log_name = 'some_wierd_switch_mode'
