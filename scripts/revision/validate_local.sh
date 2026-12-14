@@ -71,7 +71,7 @@ record() {
 step_tests() {
   local rc=0
   python3 -m unittest discover tests/revision || rc=1
-  for d in switcher lat tput; do make -C "tests/$d" check || rc=1; done
+  for d in switcher lat tput swcost; do make -C "tests/$d" check || rc=1; done
   make -C microbench check || rc=1
   return $rc
 }
