@@ -266,7 +266,10 @@ uncommitted change in the STM sources, at a commit that has the flag.
 
 First check the instrumentation on this machine against known answers (about 2 minutes): the
 forced-abort txbench runs have a known number of yields, and the microbenchmark of step 5 gives
-the reference times. It must end in `PASS`:
+the reference times. It should end in `PASS`. A problem about a count (yields, dropped
+switches, prechecks) is a defect: do not run the measurement. If the only problems are times
+outside a factor of two of the microbenchmark, the counts are right and the measurement can run;
+keep the printed table with the results.
 
     python3 scripts/revision/m4_probe.py --runs 3 --rw "8 128" --fails "3" \
         --variants "switch_lafpc_CI:1+SWC switch_lafpc_CI:2+SWC" --out results/revision/_swccheck/$(hostname)

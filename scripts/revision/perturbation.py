@@ -33,7 +33,8 @@ A benchmark without a complete run in both variants makes the flag FAIL (not eva
 
 Writes <out>/runs.jsonl (one record per execution), logs/<variant>.stm (raw output),
 perturbation.csv (per label, flag, benchmark) and summary.csv (per label, flag), meta.json,
-and swcost.csv if a run has a SWCOST record.
+and swcost.csv if a run has a SWCOST record. --analyze-only redoes the analysis of a finished
+directory from its runs.jsonl, for the variants and benchmarks its meta.json recorded.
 Default out: results/revision/PERT/<host>. Exit 0 all gated flags PASS, 1 a FAIL, 2 refused,
 4 build failure or CONFIG mismatch, 130 interrupted.
 """
@@ -359,8 +360,19 @@ def main(argv=None):
         finally:
             builder.restore()
 
+    benches = args.bench
+    meta_path = os.path.join(out, 'meta.json')
+    if args.analyze_only and os.path.exists(meta_path):
+        # the variants and benchmarks of the run itself, not this call's defaults: without them a
+        # bare --analyze-only would rewrite perturbation.csv and summary.csv for variants that
+        # were never run
+        with open(meta_path) as f:
+            meta = json.load(f)
+        if meta.get('variants') and meta.get('benches'):
+            vlist = [(v, v.rsplit('+', 1)[0], (), v.rsplit('+', 1)[1]) for v in meta['variants']]
+            benches = meta['benches']
     recs = load_records(runs_path)
-    rows, summary = analyze(recs, vlist, args.bench)
+    rows, summary = analyze(recs, vlist, benches)
     write_csv(os.path.join(out, 'perturbation.csv'), rows)
     write_csv(os.path.join(out, 'summary.csv'), summary)
     report(rows, summary)

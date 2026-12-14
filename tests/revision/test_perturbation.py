@@ -146,6 +146,24 @@ class SwcostTest(unittest.TestCase):
         self.assertEqual(len(lines), 2)
         self.assertTrue(lines[0].startswith('label,bench,threads,cmax,n_runs,switches,other_share,ns_switch,'))
 
+    def test_bare_analyze_only_uses_the_runs_own_variants(self):
+        # a finished E10swc directory, analysed again without repeating --labels/--flags/--bench:
+        # the variants and benchmarks are the ones the run recorded in meta.json
+        import json
+        vnames = ['switch_lafpc_CI+none', 'switch_lafpc_CI+SWC']
+        with open(os.path.join(self.tmp, 'meta.json'), 'w') as f:
+            json.dump({'variants': vnames, 'benches': ['intruder']}, f)
+        with open(os.path.join(self.tmp, 'runs.jsonl'), 'w') as f:
+            for r in [swrec('intruder', 1.1, SW)] + recs(vnames[0], {'intruder': [1.0]}):
+                f.write(json.dumps(r) + '\n')
+        self.assertEqual(pt.main(['perturbation.py', '--analyze-only', '--out', self.tmp]), 0)
+        with open(os.path.join(self.tmp, 'perturbation.csv')) as f:
+            lines = f.read().splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(lines[1].startswith('switch_lafpc_CI,SWC,intruder,1,1,1.000000,1.100000,1.100000,'))
+        with open(os.path.join(self.tmp, 'summary.csv')) as f:
+            self.assertEqual(len(f.read().splitlines()), 2)
+
 
 if __name__ == '__main__':
     unittest.main()
