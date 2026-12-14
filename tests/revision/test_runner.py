@@ -22,9 +22,9 @@ CMD_LINE = re.compile(r'^\s+\[x\d+')   # one dry-run line per Run (ruling R10)
 
 GENOME = './genome/genome -g16384 -s64 -n16777216 -t 32'
 CFG_SUICIDE = ('CONFIG: SWITCH_STM=0 POLICY=- CMAX=- CI=0 CM=SUICIDE POLKA=0 SHRINK=0 ATS=0 '
-               'DESIGN=WBETL LAT=0 TS=0 SWDBG=0 TP=0 MP=0')
+               'DESIGN=WBETL LAT=0 TS=0 SWDBG=0 TP=0 MP=0 SWC=0')
 CFG_LAFPC = ('CONFIG: SWITCH_STM=1 POLICY=5 CMAX=5 CI=1 CM=SUICIDE POLKA=0 SHRINK=0 ATS=0 '
-             'DESIGN=WBETL LAT=0 TS=0 SWDBG=0 TP=0 MP=0')
+             'DESIGN=WBETL LAT=0 TS=0 SWDBG=0 TP=0 MP=0 SWC=0')
 
 
 def block(cmd, *lines):

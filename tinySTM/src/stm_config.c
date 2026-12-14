@@ -84,12 +84,17 @@
 #else
 # define CFG_MP "0"
 #endif
+#ifdef SWITCH_STM_COST_PROFILE
+# define CFG_SWC "1"
+#else
+# define CFG_SWC "0"
+#endif
 
 void stm_print_config(void)
 {
   printf("CONFIG: SWITCH_STM=" CFG_SWITCH " POLICY=" CFG_POLICY " CMAX=" CFG_CMAX
          " CI=" CFG_CI " CM=" CFG_CM " POLKA=" CFG_POLKA " SHRINK=" CFG_SHRINK
          " ATS=" CFG_ATS " DESIGN=" CFG_DESIGN " LAT=" CFG_LAT " TS=" CFG_TS
-         " SWDBG=" CFG_SWDBG " TP=" CFG_TP " MP=" CFG_MP "\n");
+         " SWDBG=" CFG_SWDBG " TP=" CFG_TP " MP=" CFG_MP " SWC=" CFG_SWC "\n");
   fflush(stdout);
 }

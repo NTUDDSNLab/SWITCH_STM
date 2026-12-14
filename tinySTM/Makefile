@@ -129,6 +129,8 @@ DEFINES += -USTM_LATENCY_PROFILE
 DEFINES += -USTM_THROUGHPUT_SAMPLE
 # DEFINES += -DSWITCH_STM_DEBUG_STATS
 DEFINES += -USWITCH_STM_DEBUG_STATS
+# DEFINES += -DSWITCH_STM_COST_PROFILE
+DEFINES += -USWITCH_STM_COST_PROFILE
 
 ########################################################################
 # Enable ATS - Adaptive Transaction Scheduling
