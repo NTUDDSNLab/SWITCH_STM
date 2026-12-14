@@ -1,6 +1,8 @@
 """scripts/revision/perturbation.py: the §8.7 analysis (no builds, no runs)."""
 import os
+import shutil
 import sys
+import tempfile
 import unittest
 
 sys.dont_write_bytecode = True
@@ -61,6 +63,88 @@ class PerturbationTest(unittest.TestCase):
 
     def test_rotation(self):
         self.assertEqual(pt.rotated([1, 2, 3], 4), [2, 3, 1])
+
+
+SW = {'yields': 1010, 'n': 1000, 'big': 4, 'n_diff': 250, 'ctx_ticks': 100000, 'wait_ticks': 60000,
+      'decide_ticks': 200000, 'pre_ticks': 90000, 'pre_n': 1500, 'stamp_ticks': 20, 'tsc_khz': 2000000}
+
+
+def swrec(bench, time_s, sw, threads=2, ok=True):
+    return {'variant': 'switch_lafpc_CI+SWC', 'label': 'switch_lafpc_CI', 'bench': bench, 'ok': ok,
+            'time_s': time_s, 'wall_s': time_s, 'threads': threads, 'cmax': 2, 'swcost': sw}
+
+
+class SwcostTest(unittest.TestCase):
+    """--flags SWC --cmax N: the switch cost table (swcost.csv)."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def test_variants_with_flags(self):
+        vl = pt.variants(['switch_lafpc_CI'], flags=['SWC'])
+        self.assertEqual([v[0] for v in vl], ['switch_lafpc_CI+none', 'switch_lafpc_CI+SWC'])
+        self.assertEqual(vl[1][2], (pt.ex.SWC,))
+
+    def test_runs_carry_cmax(self):
+        run = pt.runs_of('switch_lafpc_CI', (pt.ex.SWC,), ['intruder'], 8, cmax=2)[0]
+        cfg = pt.ex.expected_config_for(run)
+        self.assertEqual((cfg['CMAX'], cfg['SWC']), ('2', '1'))
+        self.assertEqual(pt.runs_of('suicide', (), ['intruder'], 8)[0].cmax, pt.ex.DEFAULT_CMAX)
+
+    def test_swc_is_informational(self):
+        vl = pt.variants(['switch_lafpc_CI'], flags=['SWC'])
+        r = recs('switch_lafpc_CI+none', {'a': [1.0]}) + recs('switch_lafpc_CI+SWC', {'a': [2.0]})
+        _, summary = pt.analyze(r, vl, ['a'])
+        self.assertEqual([(s['flag'], s['verdict']) for s in summary], [('SWC', 'INFO')])
+
+    def test_swcost_rows(self):
+        r = [swrec('a', 1.0, SW), swrec('a', 1.0, dict(SW, n_diff=500)), swrec('a', 1.0, dict(SW, n_diff=750)),
+             swrec('a', 9.0, SW, ok=False),                 # failed runs do not count
+             swrec('b', 1.0, None)]                         # no record: no row for b
+        rows = pt.swcost_rows(r)
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual((row['label'], row['bench'], row['threads'], row['cmax'], row['n_runs']),
+                         ('switch_lafpc_CI', 'a', 2, 2, 3))
+        self.assertEqual((row['switches'], row['dropped'], row['big']), (1000, 6, 4))
+        self.assertAlmostEqual(row['other_share'], 0.5)
+        self.assertAlmostEqual(row['ns_switch'], 110.0)
+        self.assertEqual([round(row[k], 6) for k in ('ns_ctx', 'ns_wait', 'ns_precheck', 'ns_rest')],
+                         [30.0, 20.0, 30.0, 30.0])
+        self.assertAlmostEqual(row['prechecks_per_switch'], 1.5)
+        self.assertAlmostEqual(row['share_pct'], 0.0055)    # 100 * 110e-9 * 1000 / (1.0 * 2)
+
+    def test_swcost_rows_use_recorded_threads(self):
+        # --analyze-only without --threads/--cmax/--flags: the rows come from runs.jsonl alone
+        row = pt.swcost_rows([swrec('a', 1.0, SW, threads=128)])[0]
+        self.assertEqual(row['threads'], 128)
+        self.assertAlmostEqual(row['share_pct'], 0.0055 * 2 / 128)
+
+    def test_swcost_rows_without_timed_switches(self):
+        row = pt.swcost_rows([swrec('a', 1.0, dict(SW, n=0, yields=7, big=0))])[0]
+        self.assertEqual((row['switches'], row['dropped'], row['ns_switch'], row['share_pct']), (0, 7, '', ''))
+        self.assertEqual(pt.swcost_rows(recs('suicide+none', {'a': [1.0]})), [])   # records of older runs
+
+    def test_unknown_flag_name(self):
+        with self.assertRaises(SystemExit) as cm:
+            pt.main(['perturbation.py', '--analyze-only', '--flags', 'NOPE', '--out', self.tmp])
+        self.assertEqual(cm.exception.code, 2)
+
+    def test_analyze_only_writes_swcost_csv(self):
+        import json
+        with open(os.path.join(self.tmp, 'runs.jsonl'), 'w') as f:
+            for r in [swrec('intruder', 1.0, SW)] + recs('switch_lafpc_CI+none', {'intruder': [1.0]}):
+                f.write(json.dumps(r) + '\n')
+        rc = pt.main(['perturbation.py', '--analyze-only', '--labels', 'switch_lafpc_CI', '--flags', 'SWC',
+                      '--bench', 'intruder', '--out', self.tmp])
+        self.assertEqual(rc, 0)
+        with open(os.path.join(self.tmp, 'swcost.csv')) as f:
+            lines = f.read().splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(lines[0].startswith('label,bench,threads,cmax,n_runs,switches,other_share,ns_switch,'))
 
 
 if __name__ == '__main__':

@@ -257,6 +257,52 @@ cost of the switch path from the cost of switching to a *different* coroutine
 
     python3 scripts/revision/m4_probe.py --runs 5        # -> results/revision/_m4probe/<host>/probe.csv
 
+**Optional: the in-situ cost of a coroutine switch (E10swc, about 25 minutes).** E5 and E6m4
+measure a switch on one pinned thread. This measures it inside kmeans_high, kmeans_low and
+intruder at 8, 32, 64 and 128 threads, for `switch_lafpc_CI` with cmax 2, with time stamps on
+the switch path only (`SWITCH_STM_COST_PROFILE`; design in
+`docs/superpowers/specs/2026-12-13-switch-cost-epyc-design.md`). It needs a checkout with no
+uncommitted change in the STM sources, at a commit that has the flag.
+
+First check the instrumentation on this machine against known answers (about 2 minutes): the
+forced-abort txbench runs have a known number of yields, and the microbenchmark of step 5 gives
+the reference times. It must end in `PASS`:
+
+    python3 scripts/revision/m4_probe.py --runs 3 --rw "8 128" --fails "3" \
+        --variants "switch_lafpc_CI:1+SWC switch_lafpc_CI:2+SWC" --out results/revision/_swccheck/$(hostname)
+    python3 scripts/revision/swcost_check.py results/revision/_swccheck/$(hostname) \
+        --mb results/revision/E5/$(hostname)/mb.csv
+
+Then the measurement, one invocation per thread count (each builds the uninstrumented and the
+instrumented variant once and alternates their runs), and one table of all four:
+
+    for t in 8 32 64 128; do
+      python3 scripts/revision/perturbation.py --runs 10 --threads $t --cmax 2 \
+          --labels switch_lafpc_CI --flags SWC --bench "kmeans_high kmeans_low intruder" \
+          --out results/revision/E10swc/$(hostname)/t$t
+    done
+    cd results/revision/E10swc/$(hostname) && { head -1 t8/swcost.csv; tail -q -n +2 t*/swcost.csv; } > swcost.csv
+
+Each `t<threads>/` holds `swcost.csv`, `perturbation.csv` (program time with the instrumentation
+/ without), `runs.jsonl` and `logs/`. The columns of `swcost.csv`, medians over the 10 runs, each
+column on its own:
+
+| Column | Meaning |
+|---|---|
+| `switches` | switches that were timed, all threads together |
+| `other_share` | share of them that resumed the other coroutine |
+| `ns_switch` | mean time of one switch; the sum of the next four |
+| `ns_ctx` | the coroutine switch: yield to the scheduler plus resume |
+| `ns_wait` | the random wait (`rand() % threads` loop iterations) |
+| `ns_precheck` | the predicted-conflict checks of the candidates |
+| `ns_rest` | the rest of the decision (ordering by abort count, bookkeeping) |
+| `prechecks_per_switch` | candidates checked per switch |
+| `share_pct` | switching time as a percentage of program time × threads |
+| `dropped` | switches not timed: the scheduler resumed a coroutine that had not started, or got control back because one finished |
+| `big` | switches of 2^20 TSC ticks or more (the thread was descheduled), not timed |
+
+To copy the results back: `tar czf parco-e10swc.tgz results/revision/E10swc/$(hostname) results/revision/_swccheck/$(hostname)`.
+
 ## 6. After an interruption, or to fill the failed runs
 
     screen -dmS parco bash -c 'scripts/revision/run_epyc.sh --resume > epyc_resume.log 2>&1'
