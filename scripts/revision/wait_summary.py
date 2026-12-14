@@ -13,13 +13,16 @@ configuration a round; the wait rate comes from separate SWITCH_STM_DEBUG_STATS 
   python3 simulation.py -simulation_times 3 -threads_list "16" -log_path <log_dir> -swdbg -cmax 2 \\
       -switch_lafpc -switch_lafpcw
 
-lafpc waits before every decision, lafpcn never, lafpcw only when every candidate conflicts.
+lafpc waits after every yield of the first scheduler stage (also where no decision is made),
+lafpcn never, lafpcw only in a decision whose candidates all conflict.
 Printed: per configuration and benchmark the median execution time and its (max-min)/median
-spread; the geometric mean of the medians over the 10 STAMP benchmarks and over the 9 without
-bayes; that geomean of lafpc, lafpcn and suicide over lafpcw's (> 1: lafpcw is faster), called
-'noise' within NOISE of 1; and, where the SWDBG logs exist, per benchmark the share of decisions
-in which every candidate conflicted (fallbacks / resumes: lafpcw's wait rate) and the precheck
-hit rate. A run without a time line (crash, timeout) counts as the 600 s timeout and is listed.
+spread, and the median abort count; the geometric mean of the medians over the 10 STAMP
+benchmarks and over the 9 without bayes; that geomean of lafpc, lafpcn and suicide over lafpcw's
+(> 1: lafpcw is faster), called 'noise' within NOISE of 1; and, where the SWDBG logs exist, per
+benchmark and run the decisions and those in which every candidate conflicted (fallbacks: the
+waits lafpcw takes), their ratio and the precheck hit rate. The two builds' decision counts differ
+(fewer waits, more aborts, more decisions), so compare the counts, not only the ratios.
+A run without a time line (crash, timeout) counts as the 600 s timeout and is listed.
 Also written: <log_dir>/wait_runs.csv (label, bench, run_idx, time_s, ok).
 
 Refused (exit 1, nothing compared): a missing timing log, a block whose CONFIG: line is not its
@@ -49,8 +52,8 @@ NOISE = 0.03
 
 
 def blocks(path):
-    """One dict per 'Executing:' block of a STAMP benchmark: bench, time (None without a time
-    line), config (the CONFIG: record, {} if none) and swdbg (the SWDBG record or None)."""
+    """One dict per 'Executing:' block of a STAMP benchmark: bench, time and aborts (None without
+    a time line), config (the CONFIG: record, {} if none) and swdbg (the SWDBG record or None)."""
     gc = ex.load_generate_csv()
     with open(path) as f:
         content = f.read()
@@ -64,6 +67,7 @@ def blocks(path):
         t = re.search(gc.TIME_PATTERNS[bench], chunk)
         dbg = check_swdbg.parse_all_swdbg(chunk)
         out.append({'bench': bench, 'time': float(t.group(1)) if t else None,
+                    'aborts': gc.parse_blocks(chunk)[0]['aborts'] if t else None,
                     'config': revlib.parse_config_line(chunk), 'swdbg': dbg[0] if dbg else None})
     return out
 
@@ -99,7 +103,7 @@ def main(argv=None):
     args = ap.parse_args(argv)
     benches = ex.STAMP10
 
-    problems, runs = [], {}
+    problems, runs, aborts = [], {}, {}
     for label in LABELS:
         path = log_file(args.log_dir, label, args.threads, args.cmax)
         if not os.path.isfile(path):
@@ -108,6 +112,8 @@ def main(argv=None):
         blks = blocks(path)
         problems += config_problems(path, blks, label, args.cmax)
         runs[label] = {b: [x['time'] for x in blks if x['bench'] == b] for b in benches}
+        aborts[label] = {b: [x['aborts'] for x in blks if x['bench'] == b and x['time'] is not None]
+                         for b in benches}
     dbg = {}
     for label in SWDBG_LABELS:
         path = log_file(args.log_dir, label, args.threads, args.cmax, [ex.SWDBG])
@@ -146,6 +152,10 @@ def main(argv=None):
     failed = [f'{l} {b}: {runs[l][b].count(None)} failed' for l in LABELS for b in benches
               if None in runs[l][b]]
     print('failed runs (counted as 600 s): ' + ('; '.join(failed) if failed else 'none'))
+    print('\nmedian aborts (failed runs left out), configurations as above')
+    for b in benches:
+        print(f'aborts {b:14s}' + ''.join(
+            f'{statistics.median(aborts[l][b]):>14.0f}' if aborts[l][b] else f'{"-":>14s}' for l in LABELS))
 
     no_bayes = [b for b in benches if b != 'bayes']
     geo = {l: (geomean([med[l][b] for b in benches]), geomean([med[l][b] for b in no_bayes])) for l in LABELS}
@@ -160,15 +170,19 @@ def main(argv=None):
     print(f'wrote {os.path.join(args.log_dir, "wait_runs.csv")}')
 
     if dbg:
-        print('\nSWDBG builds: all-conflict rate (fallbacks / decisions), precheck hit rate, runs')
+        print('\nSWDBG builds: decisions per run, all-conflict decisions (fallbacks) per run, '
+              'fallbacks / decisions, precheck hit rate, runs')
         for label, blks in dbg.items():
             for b in benches:
                 recs = [x['swdbg'] for x in blks if x['bench'] == b and x['swdbg']]
+                if not recs:
+                    continue
                 dec = sum(sum(r['resumes']) for r in recs)
+                fb = sum(r['fallbacks'] for r in recs)
                 pre = sum(r['prechecks'] for r in recs)
-                if dec and pre:
-                    print(f'{label:16s} {b:14s} {sum(r["fallbacks"] for r in recs) / dec:.4f} '
-                          f'{sum(r["precheck_hits"] for r in recs) / pre:.4f} {len(recs)}')
+                rate = f'{fb / dec:.4f}' if dec else '-'
+                hit = f'{sum(r["precheck_hits"] for r in recs) / pre:.4f}' if pre else '-'
+                print(f'{label:16s} {b:14s} {dec / len(recs):.0f} {fb / len(recs):.0f} {rate} {hit} {len(recs)}')
     return 0
 
 

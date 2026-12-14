@@ -35,9 +35,11 @@ def log_path(d, label, threads=16, cmax=2, extra=()):
     return os.path.join(d, f'{name}_{threads}.stm')
 
 
-def write_log(d, label, times, threads=16, cmax=2, extra=(), cfg_label=None, cfg_cmax=None, swdbg=None):
+def write_log(d, label, times, threads=16, cmax=2, extra=(), cfg_label=None, cfg_cmax=None, swdbg=None,
+              aborts=None):
     """times: {bench: [seconds or None]}; None makes a block without a time line (a failed run).
-    swdbg: {bench: SWDBG record text} appended to that benchmark's blocks."""
+    swdbg: {bench: SWDBG record text} appended to that benchmark's blocks.
+    aborts: {bench: [abort count per run]}, written as the benchmark's statistics line."""
     path = log_path(d, label, threads, cmax, extra)
     cfg = cfg_line(cfg_label or label, extra, cfg_cmax or cmax)
     with open(path, 'w') as f:
@@ -53,6 +55,8 @@ def write_log(d, label, times, threads=16, cmax=2, extra=(), cfg_label=None, cfg
                 f.write(cfg + '\n' + TIME_LINE[bench].format(ts[k]) + '\n')
                 if swdbg and bench in swdbg:
                     f.write(swdbg[bench] + '\n')
+                if aborts and bench in aborts:
+                    f.write(f'committed:10, aborted:{aborts[bench][k]} \n')
     return path
 
 
@@ -169,11 +173,34 @@ class WaitSummaryTest(unittest.TestCase):
         rc, out = self.run_main()
         self.assertEqual(rc, 0, out)
         self.assertTrue(out.startswith(plain))                # the instrumented runs are not timing runs
-        self.assertRegex(out, r'switch_lafpcw\s+intruder\s+0\.250\d*\s+0\.250\d*')   # 75/300, 150/600
+        # per run 100 decisions and 25 fallbacks; rates 75/300 and 150/600
+        self.assertRegex(out, r'switch_lafpcw\s+intruder\s+100\s+25\s+0\.250\d*\s+0\.250\d*\s+3\b')
         write_log(self.d, 'switch_lafpcw', uniform(99.0), extra=[SWDBG], cfg_label='switch_lafpc',
                   swdbg={'intruder': rec})
         rc, out = self.run_main()
         self.assertEqual(rc, 1)                                # a SWDBG log of the wrong build
+
+    def test_swdbg_benchmark_without_decisions_is_listed(self):
+        # under a thread barrier the switcher never decides (ssca2): the row stays, without rates
+        self.write_all()
+        rec = ('SWDBG resumes=0,0 unswitchable_excl=0 max_bypass=0 destroyed_unfinished=0 '
+               'prechecks=0 precheck_hits=0 fallbacks=0')
+        write_log(self.d, 'switch_lafpcw', uniform(99.0), extra=[SWDBG], swdbg={'ssca2': rec})
+        rc, out = self.run_main()
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(out, r'switch_lafpcw\s+ssca2\s+0\s+0\s+-\s+-\s+3\b')
+
+    def test_median_aborts(self):
+        # the wait's effect shows in the aborts: median per configuration, failed runs left out
+        for label, t in BASE.items():
+            if label != 'switch_lafpcw':
+                write_log(self.d, label, uniform(t), aborts={'intruder': [5, 700, 20]})
+        write_log(self.d, 'switch_lafpcw', {**uniform(0.9), 'intruder': [0.9, None, 0.9]},
+                  aborts={'intruder': [100, None, 300]})
+        rc, out = self.run_main()
+        self.assertEqual(rc, 0, out)
+        row = next(l for l in out.splitlines() if l.split()[:2] == ['aborts', 'intruder']).split()
+        self.assertEqual(row[2:], ['20', '20', '20', '20', '200'])     # LABELS order; lafpcw: 100, 300
 
 
 if __name__ == '__main__':
