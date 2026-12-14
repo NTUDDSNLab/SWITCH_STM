@@ -8,6 +8,9 @@
 #include "param.h"
 #include "aco.h"
 #include "thread.h"
+#ifdef SWITCH_STM_COST_PROFILE
+#include "switch_cost.h"
+#endif /* SWITCH_STM_COST_PROFILE */
 
 /* Policies 7 (lafpcw) and 8 (lafpcn) drop switcher_run's unconditional random wait: lafpcw
  * waits inside its decision, only when every candidate conflicts (switch_policy.c); lafpcn
@@ -204,6 +207,9 @@ switcher_run(coroutine_array_t** ca)
       switch_resume_seq++;
 #endif /* STM_LATENCY_PROFILE */
       aco_resume(cur_cor->co);
+#ifdef SWITCH_STM_COST_PROFILE
+      swc_sched_enter(cur_cor->co->is_end);
+#endif /* SWITCH_STM_COST_PROFILE */
       #ifdef SWITCH_STM_TIME_PROFILE  
       clock_gettime(CLOCK_MONOTONIC, &run_tx_end_time);
       last_chk = run_tx_end_time;
@@ -220,6 +226,9 @@ switcher_run(coroutine_array_t** ca)
             // do noting but wait
          }
 #endif /* !SWITCH_NO_RND_WAIT */
+#ifdef SWITCH_STM_COST_PROFILE
+         swc_wait_done();
+#endif /* SWITCH_STM_COST_PROFILE */
          /* if rnd <= wait_count means high serialization affinity */
          if (thread_barrier_exist == false){
          #ifdef CONTENTION_INTENSITY
@@ -256,6 +265,9 @@ switcher_run(coroutine_array_t** ca)
             no_switch_count++;
             #endif /* SWITCH_STM_TIME_PROFILE */   
          }
+#ifdef SWITCH_STM_COST_PROFILE
+         swc_decide_done();
+#endif /* SWITCH_STM_COST_PROFILE */
       }
    }
    #ifdef SWITCH_STM_TIME_PROFILE
@@ -307,6 +319,9 @@ switcher_run(coroutine_array_t** ca)
       switch_resume_seq++;
 #endif /* STM_LATENCY_PROFILE */
       aco_resume(cur_cor->co);
+#ifdef SWITCH_STM_COST_PROFILE
+      swc_sched_enter(cur_cor->co->is_end);
+#endif /* SWITCH_STM_COST_PROFILE */
       #ifdef SWITCH_STM_TIME_PROFILE
       clock_gettime(CLOCK_MONOTONIC, &run_tx_end_time);
       last_chk = run_tx_end_time;
@@ -340,5 +355,8 @@ switcher_run(coroutine_array_t** ca)
 #ifdef SWITCH_STM_DEBUG_STATS
    switch_dbg_thread_merge();
 #endif /* SWITCH_STM_DEBUG_STATS */
+#ifdef SWITCH_STM_COST_PROFILE
+   swc_thread_merge();
+#endif /* SWITCH_STM_COST_PROFILE */
 }
 #endif // _SWITCHER_H_

@@ -504,6 +504,10 @@ stm_init(void)
 #if defined(SWITCH_STM) && defined(SWITCH_STM_DEBUG_STATS)
   atexit(switch_dbg_print);
 #endif /* SWITCH_STM && SWITCH_STM_DEBUG_STATS */
+#if defined(SWITCH_STM) && defined(SWITCH_STM_COST_PROFILE)
+  swc_init();
+  atexit(swc_print);
+#endif /* SWITCH_STM && SWITCH_STM_COST_PROFILE */
 #ifdef STM_LATENCY_PROFILE
   atexit(stm_lat_print_summary);
 #endif /* STM_LATENCY_PROFILE */

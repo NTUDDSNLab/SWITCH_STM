@@ -569,6 +569,9 @@ extern __thread struct timespec profiling_start_time;
 #ifdef STM_THROUGHPUT_SAMPLE
 #include "tput_sampler.h"
 #endif /* STM_THROUGHPUT_SAMPLE */
+#ifdef SWITCH_STM_COST_PROFILE
+#include "switch_cost.h"
+#endif /* SWITCH_STM_COST_PROFILE */
 
 #ifdef TM_STATISTICS3
 extern __thread long num_aborted;
@@ -1732,7 +1735,13 @@ stm_rollback(stm_tx_t *tx, unsigned int reason)
 #ifdef STM_LATENCY_PROFILE
     stm_lat_yield_enter(tx);
 #endif /* STM_LATENCY_PROFILE */
+#ifdef SWITCH_STM_COST_PROFILE
+    swc_yield_enter(cur_cor);
+#endif /* SWITCH_STM_COST_PROFILE */
     aco_yield();
+#ifdef SWITCH_STM_COST_PROFILE
+    swc_yield_return(cur_cor);
+#endif /* SWITCH_STM_COST_PROFILE */
 #ifdef STM_LATENCY_PROFILE
     stm_lat_yield_return(tx);
 #endif /* STM_LATENCY_PROFILE */

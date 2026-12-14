@@ -22,6 +22,9 @@
 #include <stdint.h>
 #include <pthread.h>
 #include "switch_table.h"
+#ifdef SWITCH_STM_COST_PROFILE
+#include "switch_cost.h"
+#endif /* SWITCH_STM_COST_PROFILE */
 
 #if defined(SWITCH_STM) && SCHEDULE_POLICY >= 4
 
@@ -59,7 +62,13 @@ static inline int sp_live(coroutine_t *c)
 
 static inline int sp_conflict(coroutine_t *c)
 {
+#ifdef SWITCH_STM_COST_PROFILE
+  unsigned long swc_t0 = swc_pre_begin();
+#endif /* SWITCH_STM_COST_PROFILE */
   int hit = stm_tx_predicted_conflict(c->tx);
+#ifdef SWITCH_STM_COST_PROFILE
+  swc_pre_end(swc_t0);
+#endif /* SWITCH_STM_COST_PROFILE */
 #ifdef SWITCH_STM_DEBUG_STATS
   switch_dbg_prechecks++;
   if (hit)
