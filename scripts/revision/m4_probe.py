@@ -6,7 +6,7 @@ for several build variants, interleaved, to split the per-abort cost into its ca
               [--variants "suicide switch_laf_CI:1 switch_laf_CI:5 switch_lafpc_CI:1 switch_lafpc_CI:5"]
               [--out DIR] [--resume] [--analyze-only]
 
-A variant is <label>[:<cmax>][+LAT|+TS|+MP|+SWDBG] (instrumentation flags; with --fails 0 the probe
+A variant is <label>[:<cmax>][+LAT|+TS|+MP|+SWDBG|+SWC] (instrumentation flags; with --fails 0 the probe
 measures a flag's cost per committed transaction). Each is built once through rev_run.Builder (the runner's build path
 and STAMP flag check) and its txbench binary is copied to <out>/bin/<variant>/txbench. Runs are
 'taskset -c <cpu> <copy> -r<R/2> -w<R/2> -s14 -z0 [-F<k>] -T<2^24/R> -t 1' with the CPU of E5/E6m4
@@ -44,7 +44,7 @@ VERIFY_RE = re.compile(r'^txbench verify: (PASS|FAIL)', re.M)
 DEFAULT_VARIANTS = 'suicide switch_laf_CI:1 switch_laf_CI:5 switch_lafpc_CI:1 switch_lafpc_CI:5'
 
 
-FLAGS = {'LAT': ex.LAT, 'TS': ex.TS, 'MP': ex.MP, 'SWDBG': ex.SWDBG}
+FLAGS = {'LAT': ex.LAT, 'TS': ex.TS, 'MP': ex.MP, 'SWDBG': ex.SWDBG, 'SWC': ex.SWC}
 
 
 def parse_variant(v):
@@ -197,7 +197,8 @@ def main(argv=None):
                            'time_s': float(m.group(1)) if m else None,
                            'committed': int(c.group(1)) if c else None,
                            'aborted': int(c.group(2)) if c else None, 'wall_s': round(wall, 3),
-                           'config_bad': bad, 'git_hash': head}
+                           'config_bad': bad, 'git_hash': head,
+                           'swcost': revlib.parse_swcost(output)}
                     with open(runs_path, 'a') as fh:
                         fh.write(json.dumps(rec) + '\n')
                     if bad:

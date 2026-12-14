@@ -131,6 +131,47 @@ def parse_config_line(text):
     return {}
 
 
+# The record of SWITCH_STM_COST_PROFILE builds (tinySTM/src/switch_cost.h), one per process.
+SWCOST_KEYS = ['yields', 'n', 'big', 'n_diff', 'ctx_ticks', 'wait_ticks', 'decide_ticks',
+               'pre_ticks', 'pre_n', 'stamp_ticks', 'tsc_khz']
+
+
+def parse_swcost(text):
+    """The first 'SWCOST' record of text as {key: int}, or None if there is none or it lacks a
+    key. Like CONFIG:, the record may follow other output on the same line."""
+    for line in text.splitlines():
+        pos = line.find('SWCOST ')
+        if pos >= 0:
+            d = {}
+            for tok in line[pos + len('SWCOST '):].split():
+                k, _, v = tok.partition('=')
+                if v.isdigit():
+                    d[k] = int(v)
+            return {k: d[k] for k in SWCOST_KEYS} if all(k in d for k in SWCOST_KEYS) else None
+    return None
+
+
+def swcost_ns(sw):
+    """Mean time of one timed switch in ns, split into 'ctx' (both context switches), 'wait'
+    (the random wait), 'pre' (the prechecks) and 'rest' (the decision without them), plus their
+    sum 'total'. None without a record, a timed switch or a TSC frequency.
+
+    Every interval contains one clock read, stamp_ticks long: two per switch in ctx, one in wait,
+    one per precheck call in pre, and one per switch plus one per precheck call in rest. They are
+    subtracted; a part that comes out negative is returned as it is."""
+    if not sw or not sw['n'] or not sw['tsc_khz']:
+        return None
+    n, s, pre_n = sw['n'], sw['stamp_ticks'], sw['pre_n']
+    tick_ns = 1e6 / sw['tsc_khz']
+    d = {'ctx': sw['ctx_ticks'] - 2 * s * n,
+         'wait': sw['wait_ticks'] - s * n,
+         'pre': sw['pre_ticks'] - s * pre_n,
+         'rest': sw['decide_ticks'] - sw['pre_ticks'] - s * n - s * pre_n}
+    d = {k: v / n * tick_ns for k, v in d.items()}
+    d['total'] = sum(d.values())
+    return d
+
+
 def expected_config(label, cmax, extra):
     """Map a run label (e.g. 'switch_lafpc_CI') to the expected CONFIG keys."""
     d = {'SWITCH_STM': '0', 'POLICY': '-', 'CMAX': '-', 'CI': '0', 'CM': 'SUICIDE',
