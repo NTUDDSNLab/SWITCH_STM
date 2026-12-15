@@ -23,7 +23,7 @@ share that resumed another coroutine, the ns per switch (total; coroutine switch
 precheck and rest of the decision, after the stamp correction of revlib.swcost_ns), the
 prechecks per switch, the share of the thread time (program time x threads) in percent, and the
 switches dropped or descheduled (big), which are not timed. The E10swc measurement is
-'--cmax 2 --labels switch_lafpc_CI --flags SWC', once per thread count
+'--cmax 2 --labels "switch_rndpc_CI switch_lafpc_CI" --flags SWC', once per thread count
 (docs/revision/EPYC-RUNBOOK.md).
 
 Metric (spec §8.7): per benchmark, median program time (the benchmark's own timer, the regex of

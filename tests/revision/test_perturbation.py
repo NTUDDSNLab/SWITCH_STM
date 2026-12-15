@@ -117,6 +117,17 @@ class SwcostTest(unittest.TestCase):
         self.assertAlmostEqual(row['prechecks_per_switch'], 1.5)
         self.assertAlmostEqual(row['share_pct'], 0.0055)    # 100 * 110e-9 * 1000 / (1.0 * 2)
 
+    def test_swcost_rows_one_row_per_label(self):
+        # E10swc runs two labels (rndpc and lafpc) in one directory
+        vl = pt.variants(['switch_rndpc_CI', 'switch_lafpc_CI'], flags=['SWC'])
+        self.assertEqual([v[0] for v in vl], ['switch_rndpc_CI+none', 'switch_rndpc_CI+SWC',
+                                              'switch_lafpc_CI+none', 'switch_lafpc_CI+SWC'])
+        rnd = dict(swrec('a', 1.0, dict(SW, n_diff=1000)), variant='switch_rndpc_CI+SWC',
+                   label='switch_rndpc_CI')
+        rows = pt.swcost_rows([rnd, swrec('a', 1.0, SW)])
+        self.assertEqual([(r['label'], r['other_share']) for r in rows],
+                         [('switch_rndpc_CI', 1.0), ('switch_lafpc_CI', 0.25)])
+
     def test_swcost_rows_use_recorded_threads(self):
         # --analyze-only without --threads/--cmax/--flags: the rows come from runs.jsonl alone
         row = pt.swcost_rows([swrec('a', 1.0, SW, threads=128)])[0]

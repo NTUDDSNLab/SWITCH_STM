@@ -257,9 +257,9 @@ cost of the switch path from the cost of switching to a *different* coroutine
 
     python3 scripts/revision/m4_probe.py --runs 5        # -> results/revision/_m4probe/<host>/probe.csv
 
-**Optional: the in-situ cost of a coroutine switch (E10swc, about 25 minutes).** E5 and E6m4
+**Optional: the in-situ cost of a coroutine switch (E10swc, about 50 minutes).** E5 and E6m4
 measure a switch on one pinned thread. This measures it inside kmeans_high, kmeans_low and
-intruder at 8, 32, 64 and 128 threads, for `switch_lafpc_CI` with cmax 2, with time stamps on
+intruder at 8, 32, 64 and 128 threads, for `switch_rndpc_CI` and `switch_lafpc_CI` with cmax 2, with time stamps on
 the switch path only (`SWITCH_STM_COST_PROFILE`; design in
 `docs/superpowers/specs/2026-12-13-switch-cost-epyc-design.md`). It needs a checkout with no
 uncommitted change in the STM sources, at a commit that has the flag.
@@ -277,18 +277,48 @@ keep the printed table with the results.
         --mb results/revision/E5/$(hostname)/mb.csv
 
 Then the measurement, one invocation per thread count (each builds the uninstrumented and the
-instrumented variant once and alternates their runs), and one table of all four:
+instrumented variant of both policies once and alternates the runs of the four), and one table
+of all four thread counts. The check above uses lafpc only: it tests the instrumentation, which
+is the same code for both policies.
 
     for t in 8 32 64 128; do
       python3 scripts/revision/perturbation.py --runs 10 --threads $t --cmax 2 \
-          --labels switch_lafpc_CI --flags SWC --bench "kmeans_high kmeans_low intruder" \
+          --labels "switch_rndpc_CI switch_lafpc_CI" --flags SWC --bench "kmeans_high kmeans_low intruder" \
           --out results/revision/E10swc/$(hostname)/t$t
     done
     cd results/revision/E10swc/$(hostname) && { head -1 t8/swcost.csv; tail -q -n +2 t*/swcost.csv; } > swcost.csv
 
+`perturbation.py` is not a phase of `run_epyc.sh`, so `--shutdown` (§11) does not cover it: after
+the loop above the instance stays up and bills. To leave the measurement unattended, start this
+instead of the two commands above, in the shell that has the toolchain on `PATH`:
+
+    sudo -n true && screen -dmS e10swc bash -c '{
+      for t in 8 32 64 128; do
+        python3 scripts/revision/perturbation.py --runs 10 --threads $t --cmax 2 \
+            --labels "switch_rndpc_CI switch_lafpc_CI" --flags SWC --bench "kmeans_high kmeans_low intruder" \
+            --out results/revision/E10swc/$(hostname)/t$t
+        [ $? = 130 ] && exit 130          # interrupted: someone is there, no power-off
+      done
+      (cd results/revision/E10swc/$(hostname) && { head -1 t8/swcost.csv; tail -q -n +2 t*/swcost.csv; } > swcost.csv)
+      tar czf parco-e10swc.tgz results/revision/E10swc/$(hostname) results/revision/_swccheck/$(hostname)
+      sync; sudo -n shutdown -h +5
+    } > epyc_e10swc.log 2>&1'
+    tail -f epyc_e10swc.log                # stay until the first build and runs show
+
+It runs the four thread counts in a detached `screen` session, writes the table and
+`parco-e10swc.tgz`, and powers the instance off 5 minutes later.
+
+- The power-off comes whatever the outcome, also when every invocation is refused in the first
+  seconds (results already there, a modified checkout, the wrong compiler). So watch the log
+  until the first runs show; `sudo shutdown -c` keeps the machine up.
+- No power-off after an interruption (Ctrl-C in the session, `kill` of `perturbation.py`), nor
+  when `sudo` asks for a password: then `sudo -n true` fails and nothing starts.
+- It has none of the checks of `run_epyc.sh --shutdown`. Use it only on the EC2 instance, and
+  check first that the instance's shutdown behavior is "stop" (§11).
+
 Each `t<threads>/` holds `swcost.csv`, `perturbation.csv` (program time with the instrumentation
-/ without), `runs.jsonl` and `logs/`. The columns of `swcost.csv`, medians over the 10 runs, each
-column on its own:
+/ without), `runs.jsonl` and `logs/`. One row per policy (`label`), benchmark
+and thread count. The columns of `swcost.csv`, medians over the 10 runs, each column on its own:
 
 | Column | Meaning |
 |---|---|
@@ -305,6 +335,7 @@ column on its own:
 | `big` | switches of 2^20 TSC ticks or more (the thread was descheduled), not timed |
 
 To copy the results back: `tar czf parco-e10swc.tgz results/revision/E10swc/$(hostname) results/revision/_swccheck/$(hostname)`.
+The unattended form has already written that file; start the instance again first (§11).
 
 ## 6. After an interruption, or to fill the failed runs
 
