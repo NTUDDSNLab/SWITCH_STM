@@ -21,6 +21,7 @@ CPPFLAGS := -I. -I$(ROOT)/tests/switcher -I$(STM)/include -I$(STM)/src -I$(STM)/
             -I$(ROOT)/stamp-master/lib -DSWITCH_STM -DEPOCH_GC
 
 ACO := $(STM)/libaco/aco.c $(STM)/libaco/acosw.S
+FULLCTX := $(STM)/src/full_ctx.S
 POLICY_SRCS := $(STM)/src/switch_policy.c $(STM)/src/switch_table.c
 COMMON := mb_common.h
 
@@ -39,9 +40,9 @@ BINS := $(BUILD)/m1_switch $(BUILD)/m3_check $(M2BINS) $(M5BINS)
 .PHONY: all check clean
 all: $(BINS)
 
-$(BUILD)/m1_switch: m1_switch.c $(COMMON) $(ACO)
+$(BUILD)/m1_switch: m1_switch.c $(COMMON) $(ACO) $(FULLCTX) $(STM)/include/full_ctx.h
 	@mkdir -p $(BUILD)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ m1_switch.c $(ACO)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ m1_switch.c $(ACO) $(FULLCTX)
 
 $(BUILD)/m3_check: m3_check.c $(COMMON)
 	@mkdir -p $(BUILD)

@@ -66,6 +66,9 @@ def main():
     lt('aco_private_stack(1) < condvar_pingpong', p1, cv)
     for c in (1, 2, 5, 9, 16):
         lt('aco_private_stack(%d) < signal_self' % c, get('m1', 'aco_private_stack', c), sig)
+    for c in (1, 2):    # one full save and one full restore more per round trip (full_ctx.S)
+        lt('aco_private_stack(%d) < aco_private_stack_fc(%d)' % (c, c),
+           get('m1', 'aco_private_stack', c), get('m1', 'aco_private_stack_fc', c))
     for v in ('sched_yield', 'rand_call'):
         get('m1', v, 0)
     d = {}

@@ -10,6 +10,10 @@
  *                             coroutines. Each coroutine owns a separate aco_share_stack_new(0)
  *                             (2 MB), exactly as coroutine_array_create/newCo do (one sstk per
  *                             coroutine index), so aco never copies a stack.
+ *   aco_private_stack_fc  cmax (1|2)  the same round trip with the coroutine yielding through
+ *                             full_ctx_yield (tinySTM/src/full_ctx.S, the file libstm links):
+ *                             one save and one restore of PreSTM's context (656 bytes) more.
+ *                             What SWITCH_STM_FULL_CTX adds to a switch.
  *   aco_private_stack_depth / aco_shared_stack_depth   depth (0|4096|65536 bytes)
  *                             as above with 2 coroutines, each yielding from `depth` bytes of
  *                             live stack. "private": one stack each (no copy). "shared": both
@@ -26,6 +30,7 @@
 #include <signal.h>
 #include <string.h>
 #include "aco.h"
+#include "full_ctx.h"
 
 static aco_t *main_co;
 
@@ -71,8 +76,17 @@ static void __attribute__((noinline)) co_at_depth(size_t d)
 
 static void co_body(void) { co_at_depth(co_depth); }
 
+/* the yield of SWITCH_STM_FULL_CTX (stm_rollback); arg = this coroutine's context */
+static void co_body_fc(void)
+{
+    full_ctx_t *ctx = aco_get_arg();
+    for (;;)
+        full_ctx_yield(ctx, aco_gtls_co, aco_gtls_co->main_co);
+}
+
 #define MAXCO 16
 static aco_t *cos[MAXCO];
+static full_ctx_t fcs[MAXCO];
 static int ncos;
 
 static void bench_resume(long n)
@@ -85,15 +99,16 @@ static void bench_resume(long n)
     }
 }
 
-/* shared == 0: one stack per coroutine; shared != 0: all coroutines on one stack. */
-static void run_aco(const char *variant, long param, int count, int shared, size_t depth)
+/* shared == 0: one stack per coroutine; shared != 0: all coroutines on one stack.
+ * fc != 0: the coroutines yield through full_ctx_yield. */
+static void run_aco(const char *variant, long param, int count, int shared, size_t depth, int fc)
 {
     co_depth = depth;
     ncos = count;
     aco_share_stack_t *sstk[MAXCO];
     for (int i = 0; i < count; i++) {
         sstk[i] = (shared && i) ? sstk[0] : aco_share_stack_new(0);
-        cos[i] = aco_create(main_co, sstk[i], 0, co_body, NULL);
+        cos[i] = aco_create(main_co, sstk[i], 0, fc ? co_body_fc : co_body, fc ? &fcs[i] : NULL);
     }
     mb_measure_emit("m1", variant, param, bench_resume);
     for (int i = 0; i < count; i++) {
@@ -162,12 +177,14 @@ int main(void)
     main_co = aco_create(NULL, NULL, 0, NULL, NULL);
     static const int cmaxs[] = {1, 2, 5, 9, 16};
     for (unsigned i = 0; i < sizeof(cmaxs) / sizeof(cmaxs[0]); i++)
-        run_aco("aco_private_stack", cmaxs[i], cmaxs[i], 0, 0);
+        run_aco("aco_private_stack", cmaxs[i], cmaxs[i], 0, 0, 0);
+    for (int c = 1; c <= 2; c++)
+        run_aco("aco_private_stack_fc", c, c, 0, 0, 1);
     static const size_t depths[] = {0, 4096, 65536};
     for (unsigned i = 0; i < 3; i++)
-        run_aco("aco_private_stack_depth", (long)depths[i], 2, 0, depths[i]);
+        run_aco("aco_private_stack_depth", (long)depths[i], 2, 0, depths[i], 0);
     for (unsigned i = 0; i < 3; i++)
-        run_aco("aco_shared_stack_depth", (long)depths[i], 2, 1, depths[i]);
+        run_aco("aco_shared_stack_depth", (long)depths[i], 2, 1, depths[i], 0);
 
     mb_measure_emit("m1", "sched_yield", 0, bench_sched_yield);
 

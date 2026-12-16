@@ -31,6 +31,7 @@ and frequency scaling add noise: IQR/median should stay under 10% (spec 8.9).
 | m1 | `cas` | uncontended `lock cmpxchg` |
 | m1 | `rand_call` | one libc `rand()` (policy 0 calls it per decision) |
 | m1 | `aco_private_stack` (cmax = 1,2,5,9,16) | switch round trip: main resumes coroutine, it yields back (2 context switches), round robin over cmax coroutines each with its own 2 MB stack |
+| m1 | `aco_private_stack_fc` (cmax = 1, 2) | the same round trip with one save and one restore of the context Preemptive STM saves (16 general-purpose registers, rip, flags, `fxsave` image: 656 bytes) around the yield. What `SWITCH_STM_FULL_CTX` adds to a switch |
 | m1 | `aco_private_stack_depth`, `aco_shared_stack_depth` (depth = 0, 4096, 65536 bytes) | same with 2 coroutines yielding from `depth` bytes of live stack. Private: separate stacks, no copying. Shared: both on one `aco_share_stack`, so each switch copies `depth` bytes (libaco's copy path; SwitchSTM does not use it) |
 | m1 | `sched_yield` | one `sched_yield()` syscall, nothing else runnable |
 | m1 | `condvar_pingpong` | one round trip between two pinned threads (mutex + condvar): two kernel wake-ups |
@@ -63,6 +64,11 @@ M5 parts (`<part>`), all totals over the t threads:
   that. One switch in SwitchSTM is a yield to the scheduler plus a resume of the next coroutine,
   which is the round trip measured here. The depth variants show that private stacks do not
   depend on depth while shared stacks do (check.py: private ratio < 1.5, shared ratio > 2).
+* **m1 full context.** `aco_private_stack_fc` links `tinySTM/src/full_ctx.S`, the file libstm
+  links: the coroutine yields through `full_ctx_yield`, as `stm_rollback` does under
+  `SWITCH_STM_FULL_CTX`. Per round trip that is the two `acosw` of `aco_private_stack` plus one
+  full save and one full restore, the number Preemptive STM does per transaction switch
+  (`check.py`: slower than `aco_private_stack`).
 * **m2 runs the real decision code.** `switcher_decide()` is the function in
   `tinySTM/src/switcher.h`; policies 4-6 call `switch_policy.c` and `coroutine_note_decision` in
   `switch_table.c`. They are linked, not copied, against `tests/switcher/switcher_stubs.h`,
