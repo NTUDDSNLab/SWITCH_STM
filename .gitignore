@@ -35,6 +35,7 @@ tests/switcher/build/
 tests/lat/build/
 tests/tput/build/
 tests/swcost/build/
+tests/fullctx/build/
 # Task 10 parser fixtures: hand-written logs and a microbenchmark CSV
 !tests/revision/fixtures/**/*.stm
 !tests/revision/fixtures/**/*.csv

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # validate_local.sh: spec §8 local validation (32 threads, 3 runs) of the PARCO revision
 # experiments. Steps, in this order (names for --only):
-#   tests       python3 -m unittest discover tests/revision; make -C tests/{switcher,lat,tput} check;
+#   tests       python3 -m unittest discover tests/revision; make -C tests/{switcher,lat,tput,swcost,fullctx} check;
 #               make -C microbench check
 #   oldpol      scripts/revision/check_old_policies_unchanged.sh            (§8.2)
 #   txbench     scripts/revision/check_txbench.sh                           (§8.8)
@@ -71,7 +71,7 @@ record() {
 step_tests() {
   local rc=0
   python3 -m unittest discover tests/revision || rc=1
-  for d in switcher lat tput swcost; do make -C "tests/$d" check || rc=1; done
+  for d in switcher lat tput swcost fullctx; do make -C "tests/$d" check || rc=1; done
   make -C microbench check || rc=1
   return $rc
 }
