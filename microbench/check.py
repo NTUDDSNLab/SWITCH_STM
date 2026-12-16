@@ -69,6 +69,13 @@ def main():
     for c in (1, 2):    # one full save and one full restore more per round trip (full_ctx.S)
         lt('aco_private_stack(%d) < aco_private_stack_fc(%d)' % (c, c),
            get('m1', 'aco_private_stack', c), get('m1', 'aco_private_stack_fc', c))
+    # PRESTO's own _set_jmp/_long_jmp, there only when its jmp.S could be downloaded (Makefile).
+    # One round trip is two PreSTM switches; ours adds one save and one restore to a round trip.
+    presto, fc1 = rows.get(('m1', 'presto_ctx_switch', 0)), rows.get(('m1', 'aco_private_stack_fc', 1))
+    if presto is None:
+        print('skip presto reference: no presto_ctx_switch row')
+    elif fc1 is not None and p1 is not None:
+        rng('fc extra / one PreSTM switch', (fc1 - p1) / (presto / 2), 0.5, 2.0)
     for v in ('sched_yield', 'rand_call'):
         get('m1', v, 0)
     d = {}

@@ -25,6 +25,13 @@ FULLCTX := $(STM)/src/full_ctx.S
 POLICY_SRCS := $(STM)/src/switch_policy.c $(STM)/src/switch_table.c
 COMMON := mb_common.h
 
+# PRESTO (Preemptive STM's released code) has no license: its jmp.S is downloaded for the
+# measurement and never committed. Without it (no network, or a file other than the pinned one)
+# m1 is built without presto_ctx_switch.
+PRESTO_URL := https://raw.githubusercontent.com/HPDCS/PRESTO/6ebd1bce512702b793a4b0a2019a11b72cccf108/PRESTO_SERVER/TPCC/TpccServer/arch/jmp.S
+PRESTO_SHA := 159609dab8b148688dd59c24a5dd1d832db63d44179149e31c23ab600b5f4cf1
+PRESTO     := $(BUILD)/presto_jmp.S
+
 STM_DEFINES := $(shell sed -n 's/^[ \t]*DEFINES[ \t]*+=[ \t]*//p' $(STM)/Makefile) -DSWITCH_STM
 STM_CFLAGS  := -I$(STM)/src/atomic_ops $(STM_DEFINES) -fno-strict-aliasing -Wno-unused-function \
                -Wno-unused-label
@@ -42,7 +49,12 @@ all: $(BINS)
 
 $(BUILD)/m1_switch: m1_switch.c $(COMMON) $(ACO) $(FULLCTX) $(STM)/include/full_ctx.h
 	@mkdir -p $(BUILD)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ m1_switch.c $(ACO) $(FULLCTX)
+	@echo "$(PRESTO_SHA)  $(PRESTO)" | sha256sum -c --status 2>/dev/null \
+	  || { rm -f $(PRESTO); curl -fsSL --max-time 30 -o $(PRESTO) $(PRESTO_URL) 2>/dev/null \
+	       && echo "$(PRESTO_SHA)  $(PRESTO)" | sha256sum -c --status; } \
+	  || { rm -f $(PRESTO); echo "microbench: no PRESTO jmp.S, m1 without presto_ctx_switch" >&2; }
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ m1_switch.c $(ACO) $(FULLCTX) \
+	  $$([ -f $(PRESTO) ] && echo "-DMB_PRESTO -Wl,-z,noexecstack $(PRESTO)")
 
 $(BUILD)/m3_check: m3_check.c $(COMMON)
 	@mkdir -p $(BUILD)

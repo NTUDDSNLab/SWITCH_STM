@@ -14,6 +14,10 @@
  *                             full_ctx_yield (tinySTM/src/full_ctx.S, the file libstm links):
  *                             one save and one restore of PreSTM's context (656 bytes) more.
  *                             What SWITCH_STM_FULL_CTX adds to a switch.
+ *   presto_ctx_switch  0      (only with MB_PRESTO: the Makefile could download PRESTO's jmp.S)
+ *                             one round trip between two contexts with _set_jmp and _long_jmp of
+ *                             Preemptive STM's released code = two of its transaction switches.
+ *                             The reference of aco_private_stack_fc.
  *   aco_private_stack_depth / aco_shared_stack_depth   depth (0|4096|65536 bytes)
  *                             as above with 2 coroutines, each yielding from `depth` bytes of
  *                             live stack. "private": one stack each (no copy). "shared": both
@@ -118,6 +122,54 @@ static void run_aco(const char *variant, long param, int count, int shared, size
     }
 }
 
+/* ---- PRESTO's own context switch ---- */
+#ifdef MB_PRESTO
+/* PRESTO's context_switch(old, new), arch/ult.h: if (set_jmp(old) == 0) long_jmp(new, new->rax).
+ * Its set_jmp macro pushes rdi before the call; full_ctx_t has the layout of its context. */
+void presto_switch(full_ctx_t *old, full_ctx_t *new_);
+__asm__(
+    ".text\n"
+    ".globl presto_switch\n"
+    "presto_switch:\n"
+    "    pushq %rsi\n"
+    "    pushq %rdi\n"                 /* the slot the set_jmp macro pushes */
+    "    movl $1, %eax\n"              /* saved rax: what _set_jmp returns when this context is resumed */
+    "    call _set_jmp\n"
+    "    addq $8, %rsp\n"
+    "    popq %rdi\n"
+    "    testq %rax, %rax\n"
+    "    jnz 1f\n"
+    "    movq (%rdi), %rsi\n"
+    "    call _long_jmp\n"
+    "1:  ret\n");
+
+static full_ctx_t pmain, pother;
+static char pstack[1 << 16] __attribute__((aligned(16)));
+
+static void presto_other(void)
+{
+    for (;;)
+        presto_switch(&pother, &pmain);
+}
+
+static void bench_presto(long n)
+{
+    for (long i = 0; i < n; i++)
+        presto_switch(&pmain, &pother);
+}
+
+static void run_presto(void)
+{
+    __asm__ __volatile__("fxsave %0" : "=m"(pother.fx));   /* a valid image for the first fxrstor */
+    pother.gpr[0] = 1;                                                   /* rax */
+    /* rsp: 8 mod 16, so that after _long_jmp's pop and ret the entry is as after a call */
+    pother.gpr[4] = (unsigned long long)(pstack + sizeof(pstack)) - 56;
+    pother.rip = (unsigned long long)presto_other;
+    pother.flags = 0x202;
+    mb_measure_emit("m1", "presto_ctx_switch", 0, bench_presto);
+}
+#endif /* MB_PRESTO */
+
 /* ---- kernel-level ---- */
 static void bench_sched_yield(long n)
 {
@@ -180,6 +232,9 @@ int main(void)
         run_aco("aco_private_stack", cmaxs[i], cmaxs[i], 0, 0, 0);
     for (int c = 1; c <= 2; c++)
         run_aco("aco_private_stack_fc", c, c, 0, 0, 1);
+#ifdef MB_PRESTO
+    run_presto();
+#endif /* MB_PRESTO */
     static const size_t depths[] = {0, 4096, 65536};
     for (unsigned i = 0; i < 3; i++)
         run_aco("aco_private_stack_depth", (long)depths[i], 2, 0, depths[i], 0);
