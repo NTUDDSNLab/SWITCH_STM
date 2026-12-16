@@ -176,36 +176,52 @@ def analyze(recs, vlist, benches, limit=LIMIT):
 
 
 SWCOST_COLS = ['switches', 'other_share', 'ns_switch', 'ns_ctx', 'ns_wait', 'ns_precheck', 'ns_rest',
-               'prechecks_per_switch', 'share_pct', 'dropped', 'big']
+               'prechecks_per_switch', 'ns_per_precheck', 'share_pct', 'dropped', 'big',
+               'big_share_min_pct']
 
 
 def swcost_rows(recs):
     """One row per (variant, benchmark, threads, cmax) with a SWCOST record, in order of first
     appearance; every column of SWCOST_COLS is the median over the complete runs, each on its
     own. A run without a timed switch counts for switches, dropped and big only; a column no run
-    has a value for is ''."""
+    has a value for is ''. big_share_min_pct: the 'big' switches took at least 2^20 ticks each;
+    that much of the program time x threads is missing from share_pct. ns_ctx and ns_per_precheck
+    also have a _mean and a _std column, the mean and the sample standard deviation over the runs.
+
+    Every run is corrected with the same clock-read cost, the median stamp_ticks of all runs: a
+    run's own back-to-back estimate is now and then 1 tick instead of the usual value."""
     groups = {}
     for r in recs:
         if r.get('ok') and r.get('swcost'):
             groups.setdefault((r['variant'], r['bench'], r['threads'], r['cmax']), []).append(r)
     rows = []
+    stamp = statistics.median([r['swcost']['stamp_ticks'] for rs in groups.values() for r in rs] or [0])
     for (_, bench, threads, cmax), rs in groups.items():
         cols = {}
         for r in rs:
             sw = r['swcost']
             vals = {'switches': sw['n'], 'dropped': sw['yields'] - sw['n'] - sw['big'], 'big': sw['big']}
-            ns = revlib.swcost_ns(sw)
+            if sw['tsc_khz']:
+                vals['big_share_min_pct'] = (100 * sw['big'] * 2**20 / (sw['tsc_khz'] * 1e3)
+                                             / (r['time_s'] * threads))
+            ns = revlib.swcost_ns(dict(sw, stamp_ticks=stamp))
             if ns:
                 vals.update(other_share=sw['n_diff'] / sw['n'], ns_switch=ns['total'],
                             ns_ctx=ns['ctx'], ns_wait=ns['wait'], ns_precheck=ns['pre'],
                             ns_rest=ns['rest'], prechecks_per_switch=sw['pre_n'] / sw['n'],
                             share_pct=100 * ns['total'] * 1e-9 * sw['n'] / (r['time_s'] * threads))
+                if sw['pre_n']:
+                    vals['ns_per_precheck'] = ns['pre'] * sw['n'] / sw['pre_n']
             for k, v in vals.items():
                 cols.setdefault(k, []).append(v)
         row = {'label': rs[0]['label'], 'bench': bench, 'threads': threads, 'cmax': cmax,
                'n_runs': len(rs)}
         for k in SWCOST_COLS:
             row[k] = statistics.median(cols[k]) if k in cols else ''
+        for k in ('ns_ctx', 'ns_per_precheck'):           # the table of the paper is mean +- std
+            v = cols.get(k, [])
+            row[k + '_mean'] = statistics.mean(v) if v else ''
+            row[k + '_std'] = statistics.stdev(v) if len(v) > 1 else ''
         rows.append(row)
     return rows
 

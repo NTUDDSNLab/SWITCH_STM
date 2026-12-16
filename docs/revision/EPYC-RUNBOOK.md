@@ -318,7 +318,8 @@ It runs the four thread counts in a detached `screen` session, writes the table 
 
 Each `t<threads>/` holds `swcost.csv`, `perturbation.csv` (program time with the instrumentation
 / without), `runs.jsonl` and `logs/`. One row per policy (`label`), benchmark
-and thread count. The columns of `swcost.csv`, medians over the 10 runs, each column on its own:
+and thread count. The columns of `swcost.csv`, medians over the 10 runs, each column on its own (the cost of reading
+the clock is subtracted with one value for all runs of a directory, the median of their estimates):
 
 | Column | Meaning |
 |---|---|
@@ -330,9 +331,12 @@ and thread count. The columns of `swcost.csv`, medians over the 10 runs, each co
 | `ns_precheck` | the predicted-conflict checks of the candidates |
 | `ns_rest` | the rest of the decision (ordering by abort count, bookkeeping) |
 | `prechecks_per_switch` | candidates checked per switch |
+| `ns_per_precheck` | mean time of one predicted-conflict check (`ns_precheck` is per switch) |
+| `ns_ctx_mean`, `ns_ctx_std`, `ns_per_precheck_mean`, `ns_per_precheck_std` | mean and sample standard deviation over the runs of the two columns of the paper's table (the other columns are medians) |
 | `share_pct` | switching time as a percentage of program time × threads |
 | `dropped` | switches not timed: the scheduler resumed a coroutine that had not started, or got control back because one finished |
-| `big` | switches of 2^20 TSC ticks or more (the thread was descheduled), not timed |
+| `big` | switches of 2^20 TSC ticks (0.4 ms on EPYC) or more, not timed: the thread was descheduled or slept on a lock |
+| `big_share_min_pct` | lower bound on the program time × threads spent in the `big` switches (2^20 ticks each); it is missing from `share_pct` |
 
 To copy the results back: `tar czf parco-e10swc.tgz results/revision/E10swc/$(hostname) results/revision/_swccheck/$(hostname)`.
 The unattended form has already written that file; start the instance again first (§11).

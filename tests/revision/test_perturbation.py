@@ -1,6 +1,7 @@
 """scripts/revision/perturbation.py: the §8.7 analysis (no builds, no runs)."""
 import os
 import shutil
+import statistics
 import sys
 import tempfile
 import unittest
@@ -115,7 +116,37 @@ class SwcostTest(unittest.TestCase):
         self.assertEqual([round(row[k], 6) for k in ('ns_ctx', 'ns_wait', 'ns_precheck', 'ns_rest')],
                          [30.0, 20.0, 30.0, 30.0])
         self.assertAlmostEqual(row['prechecks_per_switch'], 1.5)
+        self.assertAlmostEqual(row['ns_per_precheck'], 20.0)   # (90000 - 20 * 1500) ticks / 1500 checks * 0.5 ns
         self.assertAlmostEqual(row['share_pct'], 0.0055)    # 100 * 110e-9 * 1000 / (1.0 * 2)
+
+    def test_swcost_rows_mean_and_std(self):
+        # the table of the paper: mean and sample standard deviation over the runs
+        row = pt.swcost_rows([swrec('a', 1.0, dict(SW, ctx_ticks=c)) for c in (100000, 120000, 160000)])[0]
+        self.assertAlmostEqual(row['ns_ctx'], 40.0)             # the median: 30, 40, 60 ns
+        self.assertAlmostEqual(row['ns_ctx_mean'], 130 / 3)
+        self.assertAlmostEqual(row['ns_ctx_std'], statistics.stdev([30, 40, 60]))
+        self.assertAlmostEqual(row['ns_per_precheck_mean'], 20.0)
+        self.assertAlmostEqual(row['ns_per_precheck_std'], 0.0)
+        one = pt.swcost_rows([swrec('a', 1.0, SW)])[0]          # one run has no deviation
+        self.assertEqual((one['ns_ctx_mean'], one['ns_ctx_std']), (30.0, ''))
+
+    def test_swcost_rows_one_stamp_for_all_runs(self):
+        # the back-to-back estimate of the clock read is sometimes 1 tick instead of the usual
+        # value (49 of 240 runs on EPYC): every run is corrected with the median of all runs
+        want = pt.swcost_rows([swrec('a', 1.0, SW)] * 3)[0]
+        got = pt.swcost_rows([swrec('a', 1.0, SW)] * 3 + [swrec('a', 1.0, dict(SW, stamp_ticks=1)),
+                              swrec('b', 1.0, dict(SW, stamp_ticks=1))])
+        self.assertEqual([got[0][k] for k in ('ns_ctx', 'ns_wait', 'ns_precheck', 'ns_rest')],
+                         [want[k] for k in ('ns_ctx', 'ns_wait', 'ns_precheck', 'ns_rest')])
+        self.assertEqual(got[1]['ns_ctx'], want['ns_ctx'])      # b's only run has the bad estimate
+
+    def test_swcost_rows_big_share_min(self):
+        # the 4 switches of 2^20 ticks or more took at least 4 * 2^20 ticks: a lower bound on
+        # the time that share_pct leaves out
+        row = pt.swcost_rows([swrec('a', 1.0, SW)])[0]
+        self.assertAlmostEqual(row['big_share_min_pct'],
+                               100 * 4 * 2**20 / (SW['tsc_khz'] * 1e3) / (1.0 * 2))
+        self.assertIn('big_share_min_pct', pt.SWCOST_COLS)
 
     def test_swcost_rows_one_row_per_label(self):
         # E10swc runs two labels (rndpc and lafpc) in one directory
