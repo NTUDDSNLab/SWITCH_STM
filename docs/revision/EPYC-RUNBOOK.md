@@ -341,6 +341,78 @@ the clock is subtracted with one value for all runs of a directory, the median o
 To copy the results back: `tar czf parco-e10swc.tgz results/revision/E10swc/$(hostname) results/revision/_swccheck/$(hostname)`.
 The unattended form has already written that file; start the instance again first (§11).
 
+**Optional: the coroutine switch with a full context save (E11fc, about 40 minutes plus builds).**
+E10swc measures the coroutine switch as SwitchSTM does it: libaco saves the callee-saved
+registers. This measures the same switch when it also saves and restores what a preemptive design
+(PreSTM) saves at each switch: all 16 general-purpose registers, the flags and the 512-byte
+`fxsave` image, once per switch (`SWITCH_STM_FULL_CTX`; design in
+`docs/superpowers/specs/2026-12-16-full-context-switch-design.md`). `switch_lafpc_CI` with
+cmax 2 on kmeans_high, kmeans_low and intruder at 8, 32, 64 and 128 threads, 10 runs, with and
+without the full save, alternating. It needs a checkout with no uncommitted change in the STM
+sources, at a commit that has the flag (`git grep -c SWITCH_STM_FULL_CTX tinySTM/Makefile`
+prints `tinySTM/Makefile:2`), and for the microbenchmark a network connection: the build downloads one file of
+PreSTM's source (`github.com/HPDCS/PRESTO`, pinned commit and checksum) as the reference.
+
+First the microbenchmark, into this experiment's own directory. Do not leave `--out-dir` out:
+the default is `results/revision/E5/<host>/` and would overwrite the E5 results. The `grep` must
+print one row; if it prints none the download failed (the build then says
+`microbench: no PRESTO jmp.S`): fix the network and run it again, the row is the reference of
+the paper's comparison.
+
+    microbench/run_all.sh --out-dir results/revision/E11fc/$(hostname)/mb
+    grep presto_ctx_switch results/revision/E11fc/$(hostname)/mb/mb.csv
+
+Then check the full-context build against known answers (about 3 minutes), as for E10swc. It
+should end in `PASS`, and the `ctx` of `switch_lafpc_CI:1+SWC+FC` should be several times that of
+`switch_lafpc_CI:1+SWC`, next to a reference that is `aco_private_stack_fc` of the
+microbenchmark. The same rule applies: a problem about a count is a defect, do not run the
+measurement; times outside a factor of two alone do not stop it, keep the printed table.
+
+    python3 scripts/revision/m4_probe.py --runs 3 --rw "8 128" --fails "3" \
+        --variants "switch_lafpc_CI:1+SWC switch_lafpc_CI:1+SWC+FC switch_lafpc_CI:2+SWC+FC" \
+        --out results/revision/_fccheck/$(hostname)
+    python3 scripts/revision/swcost_check.py results/revision/_fccheck/$(hostname) \
+        --mb results/revision/E11fc/$(hostname)/mb/mb.csv
+
+Then the measurement, one invocation per thread count (each builds three variants once,
+uninstrumented, `SWC` and `SWCFC`, and alternates their runs), and one table of all four thread
+counts:
+
+    for t in 8 32 64 128; do
+      python3 scripts/revision/perturbation.py --runs 10 --threads $t --cmax 2 \
+          --labels "switch_lafpc_CI" --flags "SWC SWCFC" --bench "kmeans_high kmeans_low intruder" \
+          --out results/revision/E11fc/$(hostname)/t$t
+    done
+    cd results/revision/E11fc/$(hostname) && { head -1 t8/swcost.csv; tail -q -n +2 t*/swcost.csv; } > swcost.csv
+
+To leave the measurement unattended, run the microbenchmark and the check by hand first, then
+start this instead of the two commands above:
+
+    sudo -n true && screen -dmS e11fc bash -c '{
+      for t in 8 32 64 128; do
+        python3 scripts/revision/perturbation.py --runs 10 --threads $t --cmax 2 \
+            --labels "switch_lafpc_CI" --flags "SWC SWCFC" --bench "kmeans_high kmeans_low intruder" \
+            --out results/revision/E11fc/$(hostname)/t$t
+        [ $? = 130 ] && exit 130          # interrupted: someone is there, no power-off
+      done
+      (cd results/revision/E11fc/$(hostname) && { head -1 t8/swcost.csv; tail -q -n +2 t*/swcost.csv; } > swcost.csv)
+      tar czf parco-e11fc.tgz results/revision/E11fc/$(hostname) results/revision/_fccheck/$(hostname)
+      sync; sudo -n shutdown -h +5
+    } > epyc_e11fc.log 2>&1'
+    tail -f epyc_e11fc.log                 # stay until the first build and runs show
+
+The three points listed for E10swc's unattended form apply unchanged (the power-off comes
+whatever the outcome, none after an interruption, none of the checks of `run_epyc.sh --shutdown`).
+
+`swcost.csv` has the columns of E10swc and a last column `flag`, and two rows per benchmark and
+thread count: `SWC` is the switch as it is (a check against E10swc's `switch_lafpc_CI` rows, not
+for the paper's table) and `SWCFC` the switch with the full context save (`switch_laf(fc)` in the
+paper). `mb/mb.csv` has the one-thread numbers: m1 `aco_private_stack`, `aco_private_stack_fc`
+and `presto_ctx_switch` (a round trip of PreSTM's own routines, two of its switches).
+
+To copy the results back: `tar czf parco-e11fc.tgz results/revision/E11fc/$(hostname) results/revision/_fccheck/$(hostname)`.
+The unattended form has already written that file; start the instance again first (§11).
+
 ## 6. After an interruption, or to fill the failed runs
 
     screen -dmS parco bash -c 'scripts/revision/run_epyc.sh --resume > epyc_resume.log 2>&1'
