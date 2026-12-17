@@ -87,6 +87,22 @@ class CheckTest(unittest.TestCase):
     def test_probe_variant(self):
         self.assertEqual(m4_probe.parse_variant('switch_lafpc_CI:2+SWC'), ('switch_lafpc_CI', 2, (ex.SWC,)))
 
+    def test_probe_variant_fc(self):
+        self.assertEqual(m4_probe.parse_variant('switch_lafpc_CI:2+SWC+FC'),
+                         ('switch_lafpc_CI', 2, (ex.SWC, ex.FC)))
+
+    def test_times_fc(self):
+        # a full-context run is compared with the full-context round trip, not the plain one
+        fc = dict(rec(1), variant='switch_lafpc_CI:1+SWC+FC', extra=[ex.SWC, ex.FC])
+        mb = dict(MB)
+        mb[('m1', 'aco_private_stack', 1)] = 5.0                                   # measured 30
+        mb[('m1', 'aco_private_stack_fc', 1)] = 30.0
+        self.assertEqual(sc.problems([fc], mb), [])
+        del mb[('m1', 'aco_private_stack_fc', 1)]
+        probs = sc.problems([fc], mb)
+        self.assertEqual(len(probs), 1)
+        self.assertIn('aco_private_stack_fc', probs[0])
+
     def test_load_mb(self):
         with tempfile.NamedTemporaryFile('w', suffix='.csv', delete=False) as f:
             f.write('MB,m1,rand_call,0,9.342,0.002,18.65\nMB,m3,check_hot,64,41.5,0.3,82.9\n')

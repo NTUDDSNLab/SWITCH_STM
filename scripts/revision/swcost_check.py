@@ -12,7 +12,8 @@ times, so the number of yields is known. Checked for every complete +SWC run:
           switch is dropped and some resume the other coroutine.
   times   at cmax 1, per R+W, the median over the runs of the ns per switch, against the
           microbenchmark of the same machine (mb.csv), within a factor of 2: the coroutine switch
-          against m1 aco_private_stack (cmax 1), the random wait against m1 rand_call (one thread:
+          against m1 aco_private_stack (cmax 1; aco_private_stack_fc for a +FC variant, built
+          with SWITCH_STM_FULL_CTX), the random wait against m1 rand_call (one thread:
           the loop runs zero times), the precheck against m3 check_hot at N = (R+W)/2, the latter
           only for N >= 64 (below that the reference is a few ns, as large as the error of the
           stamp correction).
@@ -61,9 +62,11 @@ def medians(recs):
     return {k: {p: statistics.median(ns[p] for ns in v) for p in PARTS} for k, v in by.items()}
 
 
-def references(rw):
-    """part -> mb.csv key; the precheck only where the reference is large enough to compare."""
-    ref = {'ctx': ('m1', 'aco_private_stack', 1), 'wait': ('m1', 'rand_call', 0)}
+def references(rw, fc=False):
+    """part -> mb.csv key; the precheck only where the reference is large enough to compare.
+    fc: the run saves the full context at each yield (SWITCH_STM_FULL_CTX)."""
+    ref = {'ctx': ('m1', 'aco_private_stack_fc' if fc else 'aco_private_stack', 1),
+           'wait': ('m1', 'rand_call', 0)}
     if rw // 2 >= 64:
         ref['pre'] = ('m3', 'check_hot', rw // 2)
     return ref
@@ -98,7 +101,7 @@ def problems(recs, mb):
     for (variant, cmax, rw), med in medians(recs).items():
         if cmax != 1:
             continue
-        for part, key in references(rw).items():
+        for part, key in references(rw, '+FC' in variant).items():
             ref = mb.get(key)
             if ref is None:
                 out.append(f'{variant} rw={rw}: no reference {key} in the microbenchmark results')
@@ -123,7 +126,7 @@ def main(argv=None):
         return 2
     recs, mb = m4_probe.load(runs_path), load_mb(args.mb)
     for (variant, cmax, rw), med in medians(recs).items():
-        ref = {p: mb.get(k) for p, k in references(rw).items()} if cmax == 1 else {}
+        ref = {p: mb.get(k) for p, k in references(rw, '+FC' in variant).items()} if cmax == 1 else {}
         print(f'{variant:28s} rw={rw:4d}  ' + '  '.join(
             f'{p} {med[p]:7.1f}' + (f' (ref {ref[p]:.1f})' if ref.get(p) is not None else '')
             for p in PARTS) + '  ns')
