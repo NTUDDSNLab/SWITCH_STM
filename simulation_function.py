@@ -52,7 +52,7 @@ def parse_threads_list():
 # a '-D'/'-U' pair in tinySTM/Makefile and a commented CFLAGS line in Makefile.stm, and the reset
 # functions turn it off.
 EXTRA_DEFINE_FLAGS = ['STM_LATENCY_PROFILE', 'STM_THROUGHPUT_SAMPLE', 'SWITCH_STM_DEBUG_STATS',
-                      'SWITCH_STM_METRIC_PROFILE', 'SWITCH_STM_COST_PROFILE']
+                      'SWITCH_STM_METRIC_PROFILE', 'SWITCH_STM_COST_PROFILE', 'SWITCH_STM_FULL_CTX']
 TIME_PROFILE = 'SWITCH_STM_TIME_PROFILE'
 METRIC_PROFILE = 'SWITCH_STM_METRIC_PROFILE'
 
@@ -65,7 +65,7 @@ METRIC_PROFILE = 'SWITCH_STM_METRIC_PROFILE'
 DEFAULT_CMAX = 5
 EXTRA_LOG_SUFFIXES = [('STM_LATENCY_PROFILE', 'LAT'), ('STM_THROUGHPUT_SAMPLE', 'TS'),
                       ('SWITCH_STM_DEBUG_STATS', 'SWDBG'), ('SWITCH_STM_METRIC_PROFILE', 'MP'),
-                      ('SWITCH_STM_COST_PROFILE', 'SWC')]
+                      ('SWITCH_STM_COST_PROFILE', 'SWC'), ('SWITCH_STM_FULL_CTX', 'FC')]
 
 
 def log_label(label, cmax=None, extra_defines=None):

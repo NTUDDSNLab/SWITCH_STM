@@ -19,6 +19,7 @@ CFLAGS   += -DSTM -I$(STM)/include -DTM_STATISTICS3
 # CFLAGS   += -DSTM_THROUGHPUT_SAMPLE
 # CFLAGS   += -DSWITCH_STM_DEBUG_STATS
 # CFLAGS   += -DSWITCH_STM_COST_PROFILE
+# CFLAGS   += -DSWITCH_STM_FULL_CTX
 # EPOCH_GC: libstm's coroutine_t layout; on only for SCHEDULE_POLICY >= 4 (set by simulate_switch_stm)
 # CFLAGS   += -DEPOCH_GC
 # the following FLAGS is for SHRINK_ENABLE

@@ -75,6 +75,7 @@ TS = 'STM_THROUGHPUT_SAMPLE'
 SWDBG = 'SWITCH_STM_DEBUG_STATS'
 MP = 'SWITCH_STM_METRIC_PROFILE'   # PSCR counters only (no TIME_PROFILE timing), R20/R23
 SWC = 'SWITCH_STM_COST_PROFILE'    # time of a coroutine switch in four parts (switch_cost.h)
+FC = 'SWITCH_STM_FULL_CTX'         # the yield of an aborted transaction saves the full context (full_ctx.h)
 
 STAMP10 = list(sf.DEFAULT_BENCHMARKS)
 # E1's registered set, rnd ... lafb: the collected results are these seven. Policies added later

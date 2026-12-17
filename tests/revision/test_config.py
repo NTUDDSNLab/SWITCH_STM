@@ -12,7 +12,7 @@ import simulation_function as sf  # noqa: E402
 from scripts.revision import revlib  # noqa: E402
 
 NEW_FLAGS = ['STM_LATENCY_PROFILE', 'STM_THROUGHPUT_SAMPLE', 'SWITCH_STM_DEBUG_STATS',
-             'SWITCH_STM_COST_PROFILE']
+             'SWITCH_STM_COST_PROFILE', 'SWITCH_STM_FULL_CTX']
 
 
 def active(text, pattern):
@@ -47,19 +47,31 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(revlib.expected_config('switch_lafpc_CI', 2, [f])['SWC'], '1')
         # no default: the logs of the finished campaigns have no SWC key
         self.assertNotIn('SWC', revlib.expected_config('switch_lafpc_CI', 2, []))
-        self.assertEqual(revlib.CONFIG_KEYS[-1], 'SWC')
+        self.assertIn('SWC', revlib.CONFIG_KEYS)
+
+    def test_full_ctx_flag_is_registered(self):
+        f, swc = 'SWITCH_STM_FULL_CTX', 'SWITCH_STM_COST_PROFILE'
+        self.assertIn(f, sf.EXTRA_DEFINE_FLAGS)
+        self.assertEqual(sf.log_label('switch_lafpc_CI', 2, [swc, f]), 'switch_lafpc_CI_cmax2_SWC_FC')
+        cfg = revlib.expected_config('switch_lafpc_CI', 2, [swc, f])
+        self.assertEqual((cfg['SWC'], cfg['FC']), ('1', '1'))
+        # no default: the logs of the finished campaigns have no FC key
+        self.assertNotIn('FC', revlib.expected_config('switch_lafpc_CI', 2, []))
+        self.assertEqual(revlib.CONFIG_KEYS[-2:], ['SWC', 'FC'])
 
     def test_stamp_must_carry_the_flag(self):
-        # switcher_run is compiled into STAMP (lib/thread.c): without the flag there, every
-        # switch would be dropped silently
-        f = 'SWITCH_STM_COST_PROFILE'
-        self.assertIs(revlib.expected_stamp_flags('switch_lafpc_CI', [f])[f], True)
-        self.assertIs(revlib.expected_stamp_flags('switch_lafpc_CI', [])[f], False)
+        # switcher_run and the yield of an aborted transaction are compiled into STAMP
+        # (lib/thread.c, stm_internal.h): without the flag there, a run would measure the
+        # other build silently
+        for f in ('SWITCH_STM_COST_PROFILE', 'SWITCH_STM_FULL_CTX'):
+            self.assertIs(revlib.expected_stamp_flags('switch_lafpc_CI', [f])[f], True)
+            self.assertIs(revlib.expected_stamp_flags('switch_lafpc_CI', [])[f], False)
 
     def test_config_line_prints_swc(self):
         src = self.read(os.path.join(ROOT, 'tinySTM/src/stm_config.c'))
-        self.assertIn('" MP=" CFG_MP " SWC=" CFG_SWC "\\n"', src)
+        self.assertIn('" SWC=" CFG_SWC " FC=" CFG_FC "\\n"', src)
         self.assertRegex(src, r'#ifdef SWITCH_STM_COST_PROFILE\n# define CFG_SWC "1"\n#else\n# define CFG_SWC "0"')
+        self.assertRegex(src, r'#ifdef SWITCH_STM_FULL_CTX\n# define CFG_FC "1"\n#else\n# define CFG_FC "0"')
 
     def test_set_max_cor_rewrites_once(self):
         before = self.read(self.param)

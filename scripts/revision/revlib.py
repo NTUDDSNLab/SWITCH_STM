@@ -11,15 +11,16 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__fi
 POLICY_IDS = {'rnd': 0, 'seq': 1, 'laf': 2, 'maf': 3, 'rndpc': 4, 'lafpc': 5, 'lafb': 6,
               'lafpcw': 7, 'lafpcn': 8}
 CONFIG_KEYS = ['SWITCH_STM', 'POLICY', 'CMAX', 'CI', 'CM', 'POLKA', 'SHRINK', 'ATS',
-               'DESIGN', 'LAT', 'TS', 'SWDBG', 'TP', 'MP', 'SWC']
+               'DESIGN', 'LAT', 'TS', 'SWDBG', 'TP', 'MP', 'SWC', 'FC']
 EXTRA_KEYS = {'STM_LATENCY_PROFILE': 'LAT', 'STM_THROUGHPUT_SAMPLE': 'TS',
               'SWITCH_STM_DEBUG_STATS': 'SWDBG', 'SWITCH_STM_METRIC_PROFILE': 'MP',
-              'SWITCH_STM_COST_PROFILE': 'SWC'}
+              'SWITCH_STM_COST_PROFILE': 'SWC', 'SWITCH_STM_FULL_CTX': 'FC'}
 # -D flags whose presence on STAMP's compile lines follows from a run label and its extra flags
 # (rev_run.py checks the build log). SWITCH_STM_TIME_PROFILE is never on in rev_run builds.
 STAMP_CHECK_FLAGS = ['SWITCH_STM', 'CONTENTION_INTENSITY', 'EPOCH_GC', 'SHRINK_ENABLE',
                      'SWITCH_STM_TIME_PROFILE', 'STM_LATENCY_PROFILE', 'STM_THROUGHPUT_SAMPLE',
-                     'SWITCH_STM_DEBUG_STATS', 'SWITCH_STM_METRIC_PROFILE', 'SWITCH_STM_COST_PROFILE']
+                     'SWITCH_STM_DEBUG_STATS', 'SWITCH_STM_METRIC_PROFILE', 'SWITCH_STM_COST_PROFILE',
+                     'SWITCH_STM_FULL_CTX']
 
 
 def _run(cmd, cwd=None):

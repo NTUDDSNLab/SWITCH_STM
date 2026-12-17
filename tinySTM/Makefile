@@ -131,6 +131,8 @@ DEFINES += -USTM_THROUGHPUT_SAMPLE
 DEFINES += -USWITCH_STM_DEBUG_STATS
 # DEFINES += -DSWITCH_STM_COST_PROFILE
 DEFINES += -USWITCH_STM_COST_PROFILE
+# DEFINES += -DSWITCH_STM_FULL_CTX
+DEFINES += -USWITCH_STM_FULL_CTX
 
 ########################################################################
 # Enable ATS - Adaptive Transaction Scheduling
