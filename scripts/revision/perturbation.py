@@ -2,7 +2,7 @@
 """Perturbation check of the instrumentation flags (spec §8.7; Task 11 Step 2).
 
   perturbation.py [--runs 3] [--threads 32] [--labels "suicide switch_laf_CI"] [--no-mp]
-                  [--cmax 5] [--flags "LAT TS MP SWC"]
+                  [--cmax 5] [--flags "LAT TS MP SWC SWCFC"]
                   [--bench "..."] [--out DIR] [--resume] [--analyze-only]
 
 For every label it builds three variants, uninstrumented, +STM_LATENCY_PROFILE and
@@ -24,7 +24,10 @@ precheck and rest of the decision, after the stamp correction of revlib.swcost_n
 prechecks per switch, the share of the thread time (program time x threads) in percent, and the
 switches dropped or descheduled (big), which are not timed. The E10swc measurement is
 '--cmax 2 --labels "switch_rndpc_CI switch_lafpc_CI" --flags SWC', once per thread count
-(docs/revision/EPYC-RUNBOOK.md).
+(docs/revision/EPYC-RUNBOOK.md). SWCFC is SWC in a build that also has SWITCH_STM_FULL_CTX (the
+yield of an aborted transaction saves and restores the full context); swcost.csv has one row per
+flag, named in its last column. The E11fc measurement is
+'--cmax 2 --labels "switch_lafpc_CI" --flags "SWC SWCFC"' on three benchmarks, once per thread count.
 
 Metric (spec §8.7): per benchmark, median program time (the benchmark's own timer, the regex of
 experiments.time_pattern) with the flag / without; then the geometric mean over the benchmarks.
@@ -60,26 +63,23 @@ from scripts.revision import rev_run, revlib, runlock  # noqa: E402
 
 LIMIT = 0.03
 FLAG_NAMES = {ex.LAT: 'LAT', ex.TS: 'TS', ex.MP: 'MP', ex.SWC: 'SWC'}
+COMBOS = {'SWCFC': (ex.SWC, ex.FC)}          # a --flags name that stands for several defines
 GATED = ('LAT', 'TS')
 DEFAULT_LABELS = ['suicide', 'switch_laf_CI']
 GENOME_RE = re.compile(r'Sequence matches gene: (yes|no)')
 
 
 def variants(labels, with_mp=True, flags=None):
-    """[(name, label, extra tuple, flag name or 'none')]. flags: names of FLAG_NAMES, one
-    instrumented variant each, instead of LAT, TS and (switch labels, with_mp) MP."""
-    by_name = {v: k for k, v in FLAG_NAMES.items()}
+    """[(name, label, extra tuple, flag name or 'none')]. flags: names of FLAG_NAMES or COMBOS,
+    one instrumented variant each, instead of LAT, TS and (switch labels, with_mp) MP."""
+    by_name = dict({v: (k,) for k, v in FLAG_NAMES.items()}, **COMBOS)
     out = []
     for label in labels:
-        if flags is not None:
-            extras = [()] + [(by_name[f],) for f in flags]
-        else:
-            extras = [(), (ex.LAT,), (ex.TS,)]
-            if with_mp and label.startswith('switch_'):
-                extras.append((ex.MP,))
-        for extra in extras:
-            fname = FLAG_NAMES[extra[0]] if extra else 'none'
-            out.append((f'{label}+{fname}', label, extra, fname))
+        names = flags
+        if names is None:
+            names = ['LAT', 'TS'] + (['MP'] if with_mp and label.startswith('switch_') else [])
+        out.append((f'{label}+none', label, (), 'none'))
+        out += [(f'{label}+{f}', label, by_name[f], f) for f in names]
     return out
 
 
@@ -222,6 +222,7 @@ def swcost_rows(recs):
             v = cols.get(k, [])
             row[k + '_mean'] = statistics.mean(v) if v else ''
             row[k + '_std'] = statistics.stdev(v) if len(v) > 1 else ''
+        row['flag'] = rs[0].get('flag', '')               # last: the older columns keep their place
         rows.append(row)
     return rows
 
@@ -233,7 +234,7 @@ def report_swcost(rows):
                                                         'ns_rest'))
               + f"  prechecks/switch {r['prechecks_per_switch']:.2f}  other {100 * r['other_share']:.1f}%"
               f"  thread time {r['share_pct']:.4f}%") if r['ns_switch'] != '' else 'no timed switch'
-        print(f"  {r['label']} cmax {r['cmax']} {r['bench']:12s} {r['threads']:3d} threads: "
+        print(f"  {r['label']} {r['flag']:5s} cmax {r['cmax']} {r['bench']:12s} {r['threads']:3d} threads: "
               f"switches {r['switches']:.0f}  {ns}  dropped {r['dropped']:.0f}  big {r['big']:.0f}")
 
 
@@ -269,7 +270,7 @@ def main(argv=None):
     ap.add_argument('--no-mp', action='store_true', help='skip the informational MP variant')
     ap.add_argument('--cmax', type=int, default=ex.DEFAULT_CMAX, help='coroutines per thread (switch labels)')
     ap.add_argument('--flags', type=str.split, default=None,
-                    help='instrumented variants, names of ' + ' '.join(FLAG_NAMES.values())
+                    help='instrumented variants, names of ' + ' '.join([*FLAG_NAMES.values(), *COMBOS])
                          + ' (default: LAT TS, and MP for switch labels)')
     ap.add_argument('--bench', type=str.split, default=ex.STAMP10)
     ap.add_argument('--out', default=os.path.join(rev_run.DEFAULT_OUT_ROOT, 'PERT', ex.hostname()))
@@ -277,7 +278,7 @@ def main(argv=None):
     ap.add_argument('--analyze-only', action='store_true')
     args = ap.parse_args(argv[1:])
     out = os.path.abspath(args.out)
-    unknown = [f for f in args.flags or [] if f not in FLAG_NAMES.values()]
+    unknown = [f for f in args.flags or [] if f not in FLAG_NAMES.values() and f not in COMBOS]
     if unknown:
         ap.error('unknown --flags name: ' + ' '.join(unknown))
     vlist = variants(args.labels, not args.no_mp, args.flags)

@@ -170,6 +170,45 @@ class SwcostTest(unittest.TestCase):
         self.assertEqual((row['switches'], row['dropped'], row['ns_switch'], row['share_pct']), (0, 7, '', ''))
         self.assertEqual(pt.swcost_rows(recs('suicide+none', {'a': [1.0]})), [])   # records of older runs
 
+    def test_variants_with_combo(self):
+        # SWCFC: the cost profile of a build that saves the full context at each yield (E11fc)
+        vl = pt.variants(['switch_lafpc_CI'], flags=['SWC', 'SWCFC'])
+        self.assertEqual([v[0] for v in vl], ['switch_lafpc_CI+none', 'switch_lafpc_CI+SWC',
+                                              'switch_lafpc_CI+SWCFC'])
+        self.assertEqual(vl[2][2], (pt.ex.SWC, pt.ex.FC))
+        self.assertEqual(vl[2][3], 'SWCFC')
+
+    def test_runs_carry_fc(self):
+        run = pt.runs_of('switch_lafpc_CI', (pt.ex.SWC, pt.ex.FC), ['intruder'], 8, cmax=2)[0]
+        cfg = pt.ex.expected_config_for(run)
+        self.assertEqual((cfg['SWC'], cfg['FC'], cfg['CMAX']), ('1', '1', '2'))
+
+    def test_swcost_rows_one_row_per_flag(self):
+        # E11fc runs SWC and SWCFC of one label in one directory: the rows must not be merged
+        fc = dict(swrec('a', 1.0, dict(SW, ctx_ticks=200000)), variant='switch_lafpc_CI+SWCFC',
+                  flag='SWCFC')
+        rows = pt.swcost_rows([dict(swrec('a', 1.0, SW), flag='SWC'), fc])
+        self.assertEqual([(r['flag'], round(r['ns_ctx'], 6)) for r in rows],
+                         [('SWC', 30.0), ('SWCFC', 80.0)])
+        row = pt.swcost_rows([swrec('a', 1.0, SW)])[0]          # a record without the field
+        self.assertEqual(row['flag'], '')
+        self.assertEqual(list(row)[-1], 'flag')                 # the older columns keep their place
+
+    def test_bare_analyze_only_with_combo(self):
+        import json
+        vnames = ['switch_lafpc_CI+none', 'switch_lafpc_CI+SWC', 'switch_lafpc_CI+SWCFC']
+        with open(os.path.join(self.tmp, 'meta.json'), 'w') as f:
+            json.dump({'variants': vnames, 'benches': ['intruder']}, f)
+        fc = dict(swrec('intruder', 1.2, SW), variant=vnames[2], flag='SWCFC')
+        with open(os.path.join(self.tmp, 'runs.jsonl'), 'w') as f:
+            for r in [swrec('intruder', 1.1, SW), fc] + recs(vnames[0], {'intruder': [1.0]}):
+                f.write(json.dumps(r) + '\n')
+        self.assertEqual(pt.main(['perturbation.py', '--analyze-only', '--out', self.tmp]), 0)
+        with open(os.path.join(self.tmp, 'summary.csv')) as f:
+            lines = f.read().splitlines()
+        self.assertEqual(len(lines), 3)
+        self.assertEqual([l.split(',')[1] for l in lines[1:]], ['SWC', 'SWCFC'])
+
     def test_unknown_flag_name(self):
         with self.assertRaises(SystemExit) as cm:
             pt.main(['perturbation.py', '--analyze-only', '--flags', 'NOPE', '--out', self.tmp])
