@@ -19,6 +19,13 @@ extern "C" {
 #ifdef SWITCH_STM
 struct stm_tx;
 
+#ifdef SWITCH_STM_FULL_CTX
+# if SCHEDULE_POLICY < 4
+#  error "SWITCH_STM_FULL_CTX needs SCHEDULE_POLICY >= 4"   /* policies 0-3 also yield in int_stm_prepare */
+# endif
+# include "full_ctx.h"
+#endif /* SWITCH_STM_FULL_CTX */
+
 typedef struct coroutine {
     aco_t* co;
     struct stm_tx* tx;
@@ -38,6 +45,9 @@ typedef struct coroutine {
 #endif /* SWITCH_STM_TIME_PROFILE */
     void (*coro_func)(void);
     void *coro_arg;
+#ifdef SWITCH_STM_FULL_CTX
+    full_ctx_t fctx;        /* what the yield of an aborted transaction saves and restores */
+#endif /* SWITCH_STM_FULL_CTX */
 } coroutine_t;
 
 typedef struct coroutine_array{

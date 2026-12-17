@@ -335,7 +335,7 @@ endif
 CPPFLAGS += -I$(SRCDIR) -I$(CORDIR) -I$(STAMPDIR)
 CPPFLAGS += $(DEFINES)
 
-MODULES := $(patsubst %.c,%.o,$(wildcard $(SRCDIR)/mod_*.c)) $(SRCDIR)/switch_table.o $(SRCDIR)/switch_policy.o $(SRCDIR)/stm_config.o $(SRCDIR)/lat_hist.o $(SRCDIR)/tput_sampler.o $(SRCDIR)/switch_cost.o
+MODULES := $(patsubst %.c,%.o,$(wildcard $(SRCDIR)/mod_*.c)) $(SRCDIR)/switch_table.o $(SRCDIR)/switch_policy.o $(SRCDIR)/stm_config.o $(SRCDIR)/lat_hist.o $(SRCDIR)/tput_sampler.o $(SRCDIR)/switch_cost.o $(SRCDIR)/full_ctx.o
 
 .PHONY:	all doc test abi clean check
 
@@ -352,8 +352,11 @@ acosw.o: $(CORDIR)/acosw.S
 	$(CC) $(CPPFLAGS) $(CFLAGS) -DCOMPILE_FLAGS="$(CPPFLAGS) $(CFLAGS)" -c -o $(CORDIR)/acosw.o $(CORDIR)/acosw.S
 
 # Additional dependencies
+$(SRCDIR)/full_ctx.o: $(SRCDIR)/full_ctx.S
+	$(CC) $(CPPFLAGS) -c -o $@ $<
+
 $(SRCDIR)/stm.o:	$(INCDIR)/stm.h $(INCDIR)/switch_table.h
-$(SRCDIR)/stm.o:	$(SRCDIR)/stm_internal.h $(SRCDIR)/stm_wt.h $(SRCDIR)/stm_wbetl.h $(SRCDIR)/stm_wbctl.h $(SRCDIR)/tls.h $(SRCDIR)/utils.h $(SRCDIR)/atomic.h $(SRCDIR)/switch_cost.h
+$(SRCDIR)/stm.o:	$(SRCDIR)/stm_internal.h $(SRCDIR)/stm_wt.h $(SRCDIR)/stm_wbetl.h $(SRCDIR)/stm_wbctl.h $(SRCDIR)/tls.h $(SRCDIR)/utils.h $(SRCDIR)/atomic.h $(SRCDIR)/switch_cost.h $(INCDIR)/full_ctx.h
 
 %.s:	%.c Makefile
 	$(CC) $(CPPFLAGS) $(CFLAGS) -DCOMPILE_FLAGS="$(CPPFLAGS) $(CFLAGS)" -fverbose-asm -S -o $@ $<

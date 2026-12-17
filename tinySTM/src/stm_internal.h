@@ -1738,7 +1738,11 @@ stm_rollback(stm_tx_t *tx, unsigned int reason)
 #ifdef SWITCH_STM_COST_PROFILE
     swc_yield_enter(cur_cor);
 #endif /* SWITCH_STM_COST_PROFILE */
+#ifdef SWITCH_STM_FULL_CTX
+    full_ctx_yield(&cur_cor->fctx, aco_gtls_co, aco_gtls_co->main_co);
+#else
     aco_yield();
+#endif /* SWITCH_STM_FULL_CTX */
 #ifdef SWITCH_STM_COST_PROFILE
     swc_yield_return(cur_cor);
 #endif /* SWITCH_STM_COST_PROFILE */
