@@ -16,6 +16,13 @@
 # --dry-run prints every phase's run list and runs nothing. --resume runs only the shortfall.
 # --resume-across-commits, --allow-oversubscribe and --max-consecutive-timeouts N are passed to
 # every rev_run.py call (see rev_run.py --help).
+# One more phase runs only when --only names it, after the others: NORW, the thread sweep with and
+# without switcher_run's random wait. It is norw_sweep.sh, which uses simulation.py and not
+# rev_run.py (see its header for what it runs, its results in log_norw/ and parco-norw.tgz, and
+# its parameters NORW_ROUNDS, NORW_THREADS, NORW_WAIT, NORW_NOWAIT, NORW_BENCHMARK,
+# NORW_BASELINES). Of the options above
+# it takes --dry-run, --resume (the rounds that are missing) and --allow-oversubscribe; the lock,
+# the signal handling and --shutdown cover it like any phase.
 # A real run (not --dry-run) holds the repo-level lock results/revision/.rev_run.lock
 # (scripts/revision/runlock.py) for the whole campaign and passes it to its phases
 # (REV_RUN_LOCK_FD); a second run_epyc.sh, rev_run.py, perturbation.py or m4_probe.py started
@@ -35,8 +42,10 @@ set -u
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ARGV="$*"
 PHASES=(E8 E1 E7 E3 E4 E2 E5 E6abl E6m4 E6m6 E9cmax)
+EXTRA=(NORW)             # only with --only; not rev_run.py phases
 DRY=0
 OPTS=()
+NORW_OPTS=()
 ONLY=""
 SHUTDOWN=0
 SHUTDOWN_MIN=5
@@ -44,10 +53,11 @@ ASSET_TAG=${REV_ASSET_TAG_FILE:-/sys/devices/virtual/dmi/id/board_asset_tag}   #
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY=1; shift;;
-    --resume) OPTS+=(--resume); shift;;
+    --resume) OPTS+=(--resume); NORW_OPTS+=(--resume); shift;;
     --only) ONLY="${2:-}"; shift 2 || { echo "--only needs a list, e.g. E3,E4" >&2; exit 2; };;
     --default-policy) OPTS+=(--default-policy "${2:-}"); shift 2 || exit 2;;
-    --resume-across-commits|--allow-oversubscribe) OPTS+=("$1"); shift;;
+    --resume-across-commits) OPTS+=("$1"); shift;;
+    --allow-oversubscribe) OPTS+=("$1"); NORW_OPTS+=("$1"); shift;;
     --max-consecutive-timeouts)
       case "${2:-}" in ''|*[!0-9]*) echo "--max-consecutive-timeouts needs a number" >&2; exit 2;; esac
       OPTS+=(--max-consecutive-timeouts "$2"); shift 2;;
@@ -61,17 +71,24 @@ SEL=()
 if [ -n "$ONLY" ]; then
   IFS=',' read -r -a WANT <<<"$ONLY"
   for w in "${WANT[@]}"; do
-    case " ${PHASES[*]} " in *" $w "*) ;; *) echo "--only: unknown phase '$w' (have ${PHASES[*]})" >&2; exit 2;; esac
+    case " ${PHASES[*]} ${EXTRA[*]} " in *" $w "*) ;; *) echo "--only: unknown phase '$w' (have ${PHASES[*]} ${EXTRA[*]})" >&2; exit 2;; esac
   done
-  for p in "${PHASES[@]}"; do
+  for p in "${PHASES[@]}" "${EXTRA[@]}"; do
     for w in "${WANT[@]}"; do [ "$p" = "$w" ] && SEL+=("$p"); done
   done
 else
   SEL=("${PHASES[@]}")
 fi
+# The selected phases that rev_run.py runs, and whether the sweep is one of the others.
+REV_SEL=()
+NORW=0
+for p in "${SEL[@]}"; do
+  if [ "$p" = NORW ]; then NORW=1; else REV_SEL+=("$p"); fi
+done
 
 ts() { date '+%Y-%m-%d %H:%M:%S'; }
 REV_RUN=(python3 "$HERE/rev_run.py")
+NORW_SWEEP=(bash "$HERE/norw_sweep.sh")
 
 if [ "$SHUTDOWN" = 1 ] && [ "$DRY" = 1 ]; then
   echo "--shutdown: ignored with --dry-run (a real run powers this machine off $SHUTDOWN_MIN minutes after the campaign)"
@@ -127,16 +144,21 @@ if [ "$DRY" = 0 ]; then
   fi
 fi
 rev_run() { "${REV_RUN[@]}" "$@" ${OPTS[@]+"${OPTS[@]}"}; }
+norw_sweep() { "${NORW_SWEEP[@]}" ${NORW_OPTS[@]+"${NORW_OPTS[@]}"} "$@"; }
 
 echo "[$(ts)] run_epyc.sh on $(hostname): phases ${SEL[*]} ${OPTS[*]:-}"
-echo "Estimated wall time (median local wall time per run x1.0, +60 s per rebuild):"
-rev_run "${SEL[@]}" --profile epyc --estimate
+if [ ${#REV_SEL[@]} -gt 0 ]; then
+  echo "Estimated wall time (median local wall time per run x1.0, +60 s per rebuild):"
+  rev_run "${REV_SEL[@]}" --profile epyc --estimate
+fi
+[ "$NORW" = 1 ] && norw_sweep --estimate
 
 if [ "$DRY" = 1 ]; then
   rc=0
-  for p in "${SEL[@]}"; do
+  for p in ${REV_SEL[@]+"${REV_SEL[@]}"}; do
     rev_run "$p" --profile epyc --dry-run || rc=$?
   done
+  if [ "$NORW" = 1 ]; then norw_sweep --dry-run || rc=$?; fi
   exit $rc
 fi
 
@@ -155,7 +177,12 @@ for p in "${SEL[@]}"; do
   CUR=$p
   echo "[$(ts)] === phase $p: start"
   start=$(date +%s)
-  "${REV_RUN[@]}" "$p" --profile epyc ${OPTS[@]+"${OPTS[@]}"} &   # python itself is $!
+  if [ "$p" = NORW ]; then
+    # the script itself is $! (not a subshell); on SIGTERM it stops simulation.py and its benchmark
+    "${NORW_SWEEP[@]}" ${NORW_OPTS[@]+"${NORW_OPTS[@]}"} &
+  else
+    "${REV_RUN[@]}" "$p" --profile epyc ${OPTS[@]+"${OPTS[@]}"} &   # python itself is $!
+  fi
   CHILD=$!
   wait "$CHILD"
   rc=$?

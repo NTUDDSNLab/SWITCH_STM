@@ -30,6 +30,8 @@ stamp-master/yada/yada
 *.csv
 *.log
 results/
+# scripts/revision/norw_sweep.sh: simulation.py logs of the sweep without the random wait
+/log_norw/
 __pycache__/
 tests/switcher/build/
 tests/lat/build/
