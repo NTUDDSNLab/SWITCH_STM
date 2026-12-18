@@ -207,8 +207,10 @@ when the script exits, so afterwards `screen -ls` no longer lists it; the last l
 
 The phase order is E8 E1 E7 E3 E4 E2 E5 E6abl E6m4 E6m6 E9cmax. E8, the main table with
 `experiments.NEW_DEFAULT`, runs first. E9cmax was added after the first campaign; to run it
-alone, see §10. With `--shutdown` the instance powers itself off when the campaign ends, so
-that it does not bill while idle; read §11 before using it. To follow progress inside a phase:
+alone, see §10. One more phase, NORW (the thread sweep without the random wait, §12), is not in
+that list: it runs only when `--only` names it. With `--shutdown` the instance powers itself off
+when the campaign ends, so that it does not bill while idle; read §11 before using it. To follow
+progress inside a phase:
 
     tail -3 results/revision/E1/$(hostname)/runs.jsonl
     python3 -c "import json;print(json.load(open('results/revision/E1/$(hostname)/summary.json'))['totals'])"
@@ -686,3 +688,129 @@ On a Spot instance check separately what a shutdown does before relying on it: o
 stays the same over a stop and start; the public address changes unless it is an Elastic IP.
 The disk of a stopped instance is still billed, so terminate the instance once the results are
 copied and checked.
+
+## 12. NORW: the thread sweep without the random wait
+
+`switcher_run` waits `rand() % threads` loop iterations after every yield. At 128 threads that
+wait is 26 to 39 µs per switch, over 99% of the switch path (E10swc), and E6abl's control that
+cannot switch and only waits (`switch_laf_CI` cmax 1) is faster than the same policy with 5
+coroutines. No run on EPYC has switched *without* the wait. NORW times the switching policies
+with and without it on the 10 STAMP benchmarks at 2, 4, 8, 16, 32, 64 and 128 threads.
+
+| | Configurations | How the wait is removed |
+|---|---|---|
+| with the wait | `suicide`, `switch_rnd`, `switch_laf`, `switch_rndpc`, `switch_lafpc` | |
+| | `switch_lafpcn` (policy 8), `switch_lafpcw` (policy 7) | by the policy: 8 never waits, 7 waits only when every candidate conflicts |
+| without the wait | `switch_rnd`, `switch_laf`, `switch_rndpc` | built with `CFLAGS=-DSWITCH_NO_RND_WAIT` in the environment |
+
+- `SWITCH_NO_RND_WAIT` is not a registered modifier of `simulation.py`: a build without the wait
+  has the same log name and the same `CONFIG:` line as the build with it. The sweep therefore
+  keeps the two in different directories (`log_norw/wait/`, `log_norw/nowait/`) and checks every
+  build (below). The directory is the only mark, so never merge the two.
+- `switch_lafpc` against `switch_lafpcn` is the pair that measures laf scheduling. `switch_laf`
+  (policy 2) is there because it is the paper's laf, but it resumes coroutine 0 in at least 92.5%
+  of its decisions (`docs/revision/2026-12-e2-defect-verification.md`, §4(h)).
+- Policies 0 to 3 keep a second wait that this does not remove: the loop in `stm_start` that
+  yields while the predicted read or write set is locked.
+- A local preview on the i9-14900 at 32 threads (3 runs, `results/revision/_norw/`, not in git):
+  without the wait `switch_rndpc` falls from 1.23× over suicide to 1.00× and `switch_lafpc` from
+  1.22× to 1.04× (`switch_lafpcn`), and `switch_rnd` stays at 1.2×.
+
+On a new instance, do §1 (clone at a commit that has `scripts/revision/norw_sweep.sh`, toolchain
+on `PATH`) and §2 (pre-flight) first; §3 is not needed. Then:
+
+    scripts/revision/run_epyc.sh --dry-run --only NORW       # the commands and the estimate
+    screen -dmS norw bash -c 'scripts/revision/run_epyc.sh --only NORW --shutdown > epyc_norw.log 2>&1'
+    tail -f epyc_norw.log                  # stay until both build checks passed and round 1 runs
+    cat log_norw/rounds.log                # the complete rounds so far
+
+`--shutdown` powers the instance off 5 minutes after the sweep ends; check §11 first (the
+instance's shutdown behavior must be "stop"). Leave the option out to keep the machine up. The
+sweep writes `parco-norw.tgz`, the packed `log_norw/`, before it ends, so the archive is there
+when the instance is started again.
+
+NORW is `scripts/revision/norw_sweep.sh`, which uses `simulation.py`, not `rev_run.py`. A round is
+these two calls, one repetition of every configuration, so the two kinds of build alternate:
+
+    python3 simulation.py -simulation_times 1 -threads_list "2 4 8 16 32 64 128" \
+        -log_path log_norw/.round/wait \
+        -suicide -switch_rnd -switch_laf -switch_rndpc -switch_lafpc -switch_lafpcn -switch_lafpcw
+    CFLAGS=-DSWITCH_NO_RND_WAIT python3 simulation.py -simulation_times 1 -threads_list "2 4 8 16 32 64 128" \
+        -log_path log_norw/.round/nowait \
+        -switch_rnd -switch_laf -switch_rndpc
+
+- 10 configurations × 10 benchmarks × 7 thread counts × 10 rounds = 7000 executions. About 15 h;
+  allow 20. This is E9cmax's mean wall time of 7.6 s per execution (2100 in 4.44 h), and the 10
+  builds of a round add about 2 minutes. Nothing without the wait has run on EPYC, and those
+  builds may be slower at high thread counts. A run that does not terminate costs 600 s
+  (`simulation.py`'s timeout); the last lines of `epyc_norw.log` count them.
+- The parameters are environment variables of `run_epyc.sh`, for example
+  `NORW_ROUNDS=5 scripts/revision/run_epyc.sh --only NORW --shutdown`:
+
+  | Variable | Default | |
+  |---|---|---|
+  | `NORW_ROUNDS` | `10` | |
+  | `NORW_THREADS` | `"2 4 8 16 32 64 128"` | add `1` for the x axis of the paper's figures; it is the slowest point of a round |
+  | `NORW_WAIT` | the 7 of the table above | the configurations built as they are, `simulation.py`'s names without the dash; `none` for none |
+  | `NORW_NOWAIT` | `"switch_rnd switch_laf switch_rndpc"` | the configurations built without the wait (`switch_*` only); `none` for none |
+  | `NORW_BASELINES` | `0` | `1` adds `polka`, `shrink` and `ats` to the builds with the wait: 13 configurations, about 19 h. Without it, the other schedulers at 128 threads are E8's, from another session |
+  | `NORW_BENCHMARK` | all 10 | e.g. `"intruder kmeans_low kmeans_high yada"` |
+
+- One configuration is 10 benchmarks × 7 thread counts × 10 rounds = 700 executions, about
+  1.5 h. To get only the paper's laf without the wait:
+
+      screen -dmS norw bash -c 'NORW_WAIT=none NORW_NOWAIT=switch_laf scripts/revision/run_epyc.sh --only NORW --shutdown > epyc_norw.log 2>&1'
+
+  That leaves nothing of the same session to compare it with: `suicide` and `switch_laf` with
+  the wait then come from the paper campaign's logs, whose suicide medians at 128 threads differ
+  from the revision campaign's by 15% to 30% on three benchmarks and by up to 60% on yada (§10,
+  "How far to trust the suicide scale"). With
+  `NORW_WAIT="suicide switch_laf"` the three run in the same rounds: 2100 executions, about 4.4 h.
+- Before the first round the sweep builds `switch_rndpc` both ways and looks at
+  `stamp-master/intruder/intruder`: built with the wait it must import `rand`, built without it
+  must not (in that policy the wait is the only caller). In every round it checks the compile
+  lines of `stm.c` and `thread.c`, which both hold `switcher_run`: the define on all of them
+  without the wait, on none with it. A build that is not what its directory says aborts the sweep
+  (exit 4) and its round is not added to the logs.
+- It refuses to start (exit 2) with `CC`, `CFLAGS`, `CPPFLAGS` or `DEFINES` set in the environment
+  (it sets `CFLAGS` itself, for the builds without the wait only: do not `export` it), with
+  uncommitted changes in the STM sources, with more threads than CPUs, and over results that are
+  already there. With `--shutdown` a refused or aborted sweep also powers the instance off, so
+  watch the log until round 1 runs (`sudo shutdown -c` keeps the machine up).
+- A round is added to `log_norw/wait/` and `log_norw/nowait/` only when both of its calls are
+  done, so the two always hold the same number of runs of every configuration. After an
+  interruption the unfinished round is moved to `log_norw/interrupted/` and run again:
+
+      screen -dmS norw bash -c 'scripts/revision/run_epyc.sh --only NORW --resume --shutdown > epyc_norw_resume.log 2>&1'
+
+  `--resume` runs the rounds that are missing. It refuses other thread counts, benchmarks or
+  configurations than the first start, and a checkout whose STM, STAMP or `simulation.py` differ
+  from it. If the machine has to be given back early, the k complete rounds are usable as they
+  are, and `parco-norw.tgz` already holds them (it is written after an interruption too).
+- `simulation.py` rewrites the three config files of §2 in place. As `rev_run.py` does, the sweep
+  restores them with `git checkout` before its first build and when it ends; a difference it
+  finds at the start is saved as `log_norw/config_diff_before_restore.patch` first.
+- To run it without `run_epyc.sh` (no power-off; the same options, `--help` lists them):
+  `scripts/revision/norw_sweep.sh --rounds 10`.
+
+**Copy the results back before the instance is terminated.** After a `--shutdown` run the
+instance is stopped: start it again from the console first (§11). On EPYC:
+
+    tail -5 epyc_norw.log; cat log_norw/rounds.log
+    tar tzf parco-norw.tgz | head          # written by the sweep: log_norw/
+    tar czf parco-norw.tgz log_norw epyc_norw*.log     # again, to add the campaign's own log
+
+With fewer lines in `rounds.log` than rounds asked for, resume first (above). On the analysis
+machine, from the SwitchSTM checkout:
+
+    scp epyc:~/parco/SWITCH_STM/parco-norw.tgz . && tar xzf parco-norw.tgz
+    python3 tables/generate_csv.py log_norw/wait --output norw_wait.csv
+    python3 tables/generate_csv.py log_norw/nowait --output norw_nowait.csv
+
+`log_norw/` holds `wait/` and `nowait/` (`<label>_<threads>.stm`, `simulation.py`'s format),
+`build/` (the output of every `simulation.py` call), `meta.txt` (host, commit, compilers and
+parameters of every start), `sweep.txt` (what the directory is the sweep of: thread counts,
+benchmarks, configurations and the hashes of the measured sources) and `rounds.log`. The two CSVs have the same configuration names, so
+keep them apart, or rename the configurations of the second (`switch_rnd` to `switch_rnd_norw`)
+before putting them into one plot. Divide by the `suicide` of `norw_wait.csv`, which ran in the
+same rounds.
